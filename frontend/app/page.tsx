@@ -22,6 +22,8 @@ interface Player {
   position_rank?: number | null;
   trend_30d?: number;
   rosterlab_score?: number;
+  injury_status?: string;
+  injury_headline?: string;
 }
 
 interface TradeSuggestion {
@@ -44,10 +46,63 @@ interface TradeSuggestion {
 interface Team {
   roster_id: number;
   owner: string;
+  wins?: number;
+  losses?: number;
+  points_for?: number;
+  points_against?: number;
+  playoff_odds?: number;
   actual_record: string;
   all_play_record: string;
   schedule_luck: number;
   players: Player[];
+}
+
+interface StandingRow {
+  seed: number;
+  roster_id: number;
+  owner: string;
+  wins: number;
+  losses: number;
+  actual_record: string;
+  all_play_record: string;
+  points_for: number;
+  points_against: number;
+  point_diff: number;
+  schedule_luck: number;
+  playoff_odds: number;
+  clinched_spot: boolean;
+}
+
+interface BracketSeed {
+  seed: number;
+  owner: string;
+  record: string;
+  pf: number;
+}
+
+interface BracketMatchup {
+  matchup: string;
+  higher_seed: BracketSeed;
+  lower_seed: BracketSeed;
+}
+
+interface ScheduleMatchup {
+  week: number;
+  home_id: number;
+  home_name: string;
+  home_pts: number;
+  away_id: number;
+  away_name: string;
+  away_pts: number;
+}
+
+interface InjuryNewsItem {
+  id: string;
+  tag: "INJURY" | "SUSPENSION" | string;
+  headline: string;
+  description: string;
+  published: string;
+  url: string;
 }
 
 interface PowerRankingRow {
@@ -57,6 +112,9 @@ interface PowerRankingRow {
   actual_record: string;
   all_play_record: string;
   schedule_luck: number;
+  points_for?: number;
+  points_against?: number;
+  playoff_odds?: number;
   total_value: number;
   rosterlab_score: number;
   avg_ppg: number;
@@ -70,8 +128,12 @@ interface LeagueReport {
   season: string;
   is_dynasty?: boolean;
   teams: Team[];
+  standings?: StandingRow[];
+  playoff_bracket?: BracketMatchup[];
+  schedule?: ScheduleMatchup[];
   power_rankings?: PowerRankingRow[];
   market_players?: Player[];
+  injury_news?: InjuryNewsItem[];
   trades: TradeSuggestion[];
 }
 
@@ -98,6 +160,7 @@ export default function Dashboard() {
   const [espnS2, setEspnS2] = useState("");
   const [swid, setSwid] = useState("");
   const [isDynasty, setIsDynasty] = useState(false);
+  const [showAbout, setShowAbout] = useState(false);
   const [data, setData] = useState<LeagueReport | null>(null);
   const [selectedRosterId, setSelectedRosterId] = useState<number | null>(null);
   const [tradeStyleFilter, setTradeStyleFilter] = useState<"ALL" | "1-for-1" | "PACKAGE">("ALL");
@@ -255,7 +318,13 @@ export default function Dashboard() {
     return data.teams.find((t) => t.roster_id === selectedRosterId) || data.teams[0];
   }, [data, selectedRosterId]);
 
-  // All selectable players across league rosters + FantasyCalc market pool
+  const activeTeamSchedule = useMemo(() => {
+    if (!data?.schedule?.length || !activeTeam) return [] as ScheduleMatchup[];
+    return data.schedule.filter(
+      (m) => m.home_id === activeTeam.roster_id || m.away_id === activeTeam.roster_id
+    );
+  }, [data, activeTeam]);
+
   const playerCatalog = useMemo(() => {
     if (!data) return [] as Player[];
     const map = new Map<string, Player>();
@@ -272,7 +341,7 @@ export default function Dashboard() {
 
   const filteredCatalog = useMemo(() => {
     const q = calcSearch.trim().toLowerCase();
-    if (!q) return playerCatalog.slice(0, 30);
+    if (!q) return playerCatalog.slice(0, 24);
     return playerCatalog
       .filter(
         (p) =>
@@ -280,7 +349,7 @@ export default function Dashboard() {
           p.position.toLowerCase().includes(q) ||
           p.team.toLowerCase().includes(q)
       )
-      .slice(0, 30);
+      .slice(0, 24);
   }, [playerCatalog, calcSearch]);
 
   const givePlayersSelected = useMemo(
@@ -315,18 +384,17 @@ export default function Dashboard() {
     let badgeTone = "bg-[#2563EB]/20 text-[#60A5FA]";
     if (givePlayersSelected.length > 0 && getPlayersSelected.length > 0) {
       if (Math.abs(algoDiff) <= 500) {
-        verdict = "Fair Deal (RosterLab + FantasyCalc Balanced)";
+        verdict = "Fair Deal";
         badgeTone = "bg-[#2563EB]/25 text-[#60A5FA]";
       } else if (algoDiff > 500) {
-        verdict = `Good Deal for You (+${algoDiff.toLocaleString()} Algo Value)`;
+        verdict = `Good Deal (+${algoDiff.toLocaleString()})`;
         badgeTone = "bg-[#2563EB] text-white";
       } else {
-        verdict = `You Are Overpaying (${algoDiff.toLocaleString()} Algo Value)`;
+        verdict = `Overpay (${algoDiff.toLocaleString()})`;
         badgeTone = "bg-[#DC2626]/20 text-[#EF4444]";
       }
     }
 
-    // Suggest equalizer players near the absolute value gap
     const gapNeeded = Math.abs(fcDiff);
     const selectedSet = new Set([...giveIds, ...getIds]);
     const equalizers =
@@ -337,7 +405,7 @@ export default function Dashboard() {
                 !selectedSet.has(String(p.espn_id)) &&
                 Math.abs(Number(p.fc_value || 0) - gapNeeded) <= Math.max(850, gapNeeded * 0.35)
             )
-            .slice(0, 4)
+            .slice(0, 3)
         : [];
 
     return {
@@ -383,6 +451,9 @@ export default function Dashboard() {
         actual_record: t.actual_record,
         all_play_record: t.all_play_record,
         schedule_luck: t.schedule_luck,
+        points_for: t.points_for,
+        points_against: t.points_against,
+        playoff_odds: t.playoff_odds,
         total_value: Number((posValues.QB + posValues.RB + posValues.WR + posValues.TE).toFixed(1)),
         rosterlab_score: Number(score.toFixed(1)),
         avg_ppg: Number(ppgSum.toFixed(1)),
@@ -403,10 +474,10 @@ export default function Dashboard() {
       .map((r, idx) => ({ ...r, power_rank: idx + 1 }));
   }, [data]);
 
-  const maxPowerValue = useMemo(() => {
-    const highest = Math.max(...powerRankings.map((r) => r.total_value), 1);
-    return highest;
-  }, [powerRankings]);
+  const maxPowerValue = useMemo(
+    () => Math.max(...powerRankings.map((r) => r.total_value), 1),
+    [powerRankings]
+  );
 
   const activePowerRow = useMemo(() => {
     if (!activeTeam) return null;
@@ -483,38 +554,68 @@ export default function Dashboard() {
 
   return (
     <div className="min-h-screen bg-[#0B0D0E] text-[#F9FAFB] p-4 sm:p-8 tabular-nums">
-      <div className="max-w-5xl mx-auto space-y-6">
+      <div className="max-w-6xl mx-auto space-y-6">
         <header className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-[#262B32]">
           <div>
             <h1 className="text-2xl sm:text-3xl font-black tracking-tight">
               Roster<span className="text-[#3B82F6]">Lab</span>
             </h1>
             <p className="text-xs sm:text-sm text-[#9CA3AF]">
-              Power rankings, trade calculator, balanced trade finder, and weekly recaps
+              Standings, playoff odds &amp; bracket, injury/suspension news, trade tools, and recaps
             </p>
           </div>
 
-          <div className="inline-flex rounded-xl bg-[#181B1F] border border-[#262B32] p-1 text-xs font-bold">
+          <div className="flex items-center gap-2">
+            <div className="inline-flex rounded-xl bg-[#181B1F] border border-[#262B32] p-1 text-xs font-bold">
+              <button
+                type="button"
+                onClick={() => setIsDynasty(false)}
+                className={`px-3 py-1.5 rounded-lg transition cursor-pointer ${
+                  !isDynasty ? "bg-[#2563EB] text-white" : "text-[#9CA3AF] hover:text-[#F9FAFB]"
+                }`}
+              >
+                Redraft
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsDynasty(true)}
+                className={`px-3 py-1.5 rounded-lg transition cursor-pointer ${
+                  isDynasty ? "bg-[#2563EB] text-white" : "text-[#9CA3AF] hover:text-[#F9FAFB]"
+                }`}
+              >
+                Dynasty
+              </button>
+            </div>
+
             <button
               type="button"
-              onClick={() => setIsDynasty(false)}
-              className={`px-3 py-1.5 rounded-lg transition cursor-pointer ${
-                !isDynasty ? "bg-[#2563EB] text-white" : "text-[#9CA3AF] hover:text-[#F9FAFB]"
-              }`}
+              onClick={() => setShowAbout((prev) => !prev)}
+              className="px-3.5 py-2 rounded-xl bg-[#181B1F] border border-[#262B32] hover:border-[#3B82F6] text-xs font-bold text-[#F9FAFB] transition cursor-pointer"
             >
-              Redraft
-            </button>
-            <button
-              type="button"
-              onClick={() => setIsDynasty(true)}
-              className={`px-3 py-1.5 rounded-lg transition cursor-pointer ${
-                isDynasty ? "bg-[#2563EB] text-white" : "text-[#9CA3AF] hover:text-[#F9FAFB]"
-              }`}
-            >
-              Dynasty
+              {showAbout ? "Close About" : "About"}
             </button>
           </div>
         </header>
+
+        {showAbout && (
+          <section className="p-5 rounded-2xl bg-[#181B1F] border border-[#3B82F6]/50 space-y-2 text-xs sm:text-sm">
+            <h2 className="text-sm font-extrabold uppercase tracking-wider text-[#60A5FA]">
+              About RosterLab
+            </h2>
+            <p className="text-[#D1D5DB] leading-relaxed">
+              Built as a custom fantasy football analytics dashboard combining live ESPN league data,
+              FantasyCalc market trade values, nflverse/nflreadpy stats and injury feeds, and ESPN NFL
+              injury/suspension headlines.
+            </p>
+            <p className="text-[#9CA3AF] leading-relaxed">
+              <strong className="text-[#F9FAFB]">How the Algorithm Works:</strong> Each player&apos;s
+              RosterLab score blends their FantasyCalc trade value with actual points per game and
+              30-day market momentum (<code className="text-[#60A5FA]">fc_value + actual_ppg * 65 + trend_30d * 0.25</code>).
+              Playoff odds weight each team&apos;s win percentage, all-play win rate, and Points For
+              rank, while trade suggestions filter for balanced 1-for-1 and 2-for-1 / 1-for-2 packages.
+            </p>
+          </section>
+        )}
 
         <form
           onSubmit={(e) => {
@@ -580,7 +681,7 @@ export default function Dashboard() {
 
         {data && (
           <>
-            {/* League Overview + Single Master Team Selector */}
+            {/* League Overview + Master Team Selector */}
             <section className="p-5 rounded-2xl bg-[#181B1F] border border-[#262B32]">
               <div className="flex flex-wrap items-center justify-between gap-4">
                 <div>
@@ -616,7 +717,7 @@ export default function Dashboard() {
               </div>
 
               {activeTeam && (
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-4 pt-4 border-t border-[#262B32]">
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 mt-4 pt-4 border-t border-[#262B32]">
                   <div>
                     <p className="text-[11px] font-bold uppercase text-[#9CA3AF]">Power Rank</p>
                     <p className="text-lg font-black mt-0.5 text-[#60A5FA]">
@@ -624,8 +725,19 @@ export default function Dashboard() {
                     </p>
                   </div>
                   <div>
-                    <p className="text-[11px] font-bold uppercase text-[#9CA3AF]">Actual Record</p>
-                    <p className="text-lg font-black mt-0.5">{activeTeam.actual_record}</p>
+                    <p className="text-[11px] font-bold uppercase text-[#9CA3AF]">Record / PF</p>
+                    <p className="text-lg font-black mt-0.5">
+                      {activeTeam.actual_record}{" "}
+                      <span className="text-xs text-[#9CA3AF]">
+                        ({Number(activeTeam.points_for || 0).toFixed(0)} PF)
+                      </span>
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-[11px] font-bold uppercase text-[#9CA3AF]">Playoff Odds</p>
+                    <p className="text-lg font-black mt-0.5 text-[#60A5FA]">
+                      {activeTeam.playoff_odds ?? 50}%
+                    </p>
                   </div>
                   <div>
                     <p className="text-[11px] font-bold uppercase text-[#9CA3AF]">All-Play</p>
@@ -646,7 +758,121 @@ export default function Dashboard() {
               )}
             </section>
 
-            {/* Power Rankings & Positional Value Chart */}
+            {/* Half-Width Split: Standings (PF/PA/Odds) + Playoff Bracket & Team Schedule */}
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+              {data.standings && data.standings.length > 0 && (
+                <section className="p-5 rounded-2xl bg-[#181B1F] border border-[#262B32] space-y-3">
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-xs font-extrabold uppercase tracking-wider">
+                      Standings, PF/PA &amp; Playoff Odds
+                    </h3>
+                    <span className="text-[11px] text-[#9CA3AF]">Seed • Record • PF • Odds</span>
+                  </div>
+
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead className="border-b border-[#262B32] text-[10px] uppercase text-[#9CA3AF]">
+                        <tr>
+                          <th className="py-2 pr-2">#</th>
+                          <th className="py-2 px-2">Team</th>
+                          <th className="py-2 px-2 text-right">Rec</th>
+                          <th className="py-2 px-2 text-right">PF</th>
+                          <th className="py-2 px-2 text-right">PA</th>
+                          <th className="py-2 pl-2 text-right">Odds</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#262B32]">
+                        {data.standings.map((s) => (
+                          <tr
+                            key={s.roster_id}
+                            onClick={() => setSelectedRosterId(s.roster_id)}
+                            className="hover:bg-[#121417]/70 cursor-pointer"
+                          >
+                            <td className="py-2 pr-2 font-black text-[#60A5FA]">{s.seed}</td>
+                            <td className="py-2 px-2 font-bold truncate max-w-[140px]">
+                              {s.owner}
+                            </td>
+                            <td className="py-2 px-2 text-right">{s.actual_record}</td>
+                            <td className="py-2 px-2 text-right">{s.points_for.toFixed(0)}</td>
+                            <td className="py-2 px-2 text-right text-[#9CA3AF]">
+                              {s.points_against.toFixed(0)}
+                            </td>
+                            <td className="py-2 pl-2 text-right font-extrabold text-[#60A5FA]">
+                              {s.playoff_odds}%
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </section>
+              )}
+
+              <section className="p-5 rounded-2xl bg-[#181B1F] border border-[#262B32] space-y-4">
+                <div>
+                  <h3 className="text-xs font-extrabold uppercase tracking-wider">
+                    Projected Playoff Bracket
+                  </h3>
+                  <p className="text-xs text-[#9CA3AF] mt-0.5">
+                    Top seeds paired based on current standings
+                  </p>
+                </div>
+
+                <div className="space-y-2.5">
+                  {(data.playoff_bracket || []).map((m, idx) => (
+                    <div
+                      key={`${m.matchup}-${idx}`}
+                      className="p-3 rounded-xl bg-[#121417] border border-[#262B32] text-xs space-y-1.5"
+                    >
+                      <p className="text-[10px] font-bold uppercase text-[#60A5FA]">{m.matchup}</p>
+                      <div className="flex items-center justify-between font-bold">
+                        <span>
+                          #{m.higher_seed.seed} {m.higher_seed.owner} ({m.higher_seed.record})
+                        </span>
+                        <span className="text-[#9CA3AF]">{m.higher_seed.pf.toFixed(0)} PF</span>
+                      </div>
+                      <div className="flex items-center justify-between text-[#9CA3AF]">
+                        <span>
+                          #{m.lower_seed.seed} {m.lower_seed.owner} ({m.lower_seed.record})
+                        </span>
+                        <span>{m.lower_seed.pf.toFixed(0)} PF</span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                {activeTeam && activeTeamSchedule.length > 0 && (
+                  <div className="pt-2 border-t border-[#262B32] space-y-1.5">
+                    <p className="text-[11px] font-bold uppercase text-[#9CA3AF]">
+                      {activeTeam.owner} Schedule
+                    </p>
+                    <div className="max-h-36 overflow-y-auto space-y-1 text-xs">
+                      {activeTeamSchedule.map((g, idx) => {
+                        const isHome = g.home_id === activeTeam.roster_id;
+                        const myPts = isHome ? g.home_pts : g.away_pts;
+                        const oppPts = isHome ? g.away_pts : g.home_pts;
+                        const oppName = isHome ? g.away_name : g.home_name;
+                        return (
+                          <div
+                            key={`${g.week}-${idx}`}
+                            className="flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-[#121417]"
+                          >
+                            <span className="text-[#9CA3AF]">
+                              Wk {g.week} vs <strong className="text-[#F9FAFB]">{oppName}</strong>
+                            </span>
+                            <span className="font-bold">
+                              {myPts.toFixed(1)} – {oppPts.toFixed(1)}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </section>
+            </div>
+
+            {/* Power Rankings Chart */}
             {powerRankings.length > 0 && (
               <section className="p-5 rounded-2xl bg-[#181B1F] border border-[#262B32] space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -655,7 +881,7 @@ export default function Dashboard() {
                       League Power Rankings &amp; Positional Value
                     </h3>
                     <p className="text-xs text-[#9CA3AF] mt-0.5">
-                      Ranked by RosterLab composite score (FantasyCalc trade value + actual PPG output)
+                      Ranked by RosterLab composite score (FantasyCalc value + actual PPG + momentum)
                     </p>
                   </div>
                   <div className="flex items-center gap-3 text-[11px] font-bold text-[#9CA3AF]">
@@ -674,7 +900,7 @@ export default function Dashboard() {
                   </div>
                 </div>
 
-                <div className="space-y-3">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                   {powerRankings.map((row) => {
                     const isSelected = activeTeam?.roster_id === row.roster_id;
                     const qbPct = (row.pos_values.QB / maxPowerValue) * 100;
@@ -692,37 +918,31 @@ export default function Dashboard() {
                             : "bg-[#121417]/70 border-[#262B32] hover:border-[#374151]"
                         }`}
                       >
-                        <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
-                          <div className="flex items-center gap-2.5">
-                            <span className="w-6 h-6 rounded-full bg-[#2563EB]/20 text-[#60A5FA] text-xs font-black flex items-center justify-center">
+                        <div className="flex items-center justify-between gap-2 mb-2">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className="w-6 h-6 rounded-full bg-[#2563EB]/20 text-[#60A5FA] text-xs font-black flex items-center justify-center shrink-0">
                               {row.power_rank}
                             </span>
-                            <span className="font-bold text-sm">{row.owner}</span>
-                            <span className="text-xs text-[#9CA3AF]">({row.actual_record})</span>
+                            <span className="font-bold text-xs sm:text-sm truncate">{row.owner}</span>
                           </div>
-
-                          <div className="flex items-center gap-4 text-xs">
-                            <span className="text-[#9CA3AF]">
-                              PPG: <strong className="text-[#F9FAFB]">{row.avg_ppg.toFixed(1)}</strong>
-                            </span>
-                            <span className="font-extrabold text-[#60A5FA]">
-                              {row.total_value.toLocaleString()} FC Val
-                            </span>
-                          </div>
+                          <span className="font-extrabold text-xs text-[#60A5FA] shrink-0">
+                            {row.total_value.toLocaleString()} FC
+                          </span>
                         </div>
 
-                        <div className="w-full h-2.5 rounded-full bg-[#181B1F] overflow-hidden flex">
+                        <div className="w-full h-2 rounded-full bg-[#181B1F] overflow-hidden flex">
                           <div style={{ width: `${qbPct}%` }} className="bg-[#2563EB] h-full" />
                           <div style={{ width: `${rbPct}%` }} className="bg-[#38BDF8] h-full" />
                           <div style={{ width: `${wrPct}%` }} className="bg-[#6366F1] h-full" />
                           <div style={{ width: `${tePct}%` }} className="bg-[#818CF8] h-full" />
                         </div>
 
-                        <div className="flex flex-wrap gap-3 mt-2 text-[11px] text-[#9CA3AF]">
-                          <span>QB #{row.pos_ranks.QB} ({row.pos_values.QB.toFixed(0)})</span>
-                          <span>RB #{row.pos_ranks.RB} ({row.pos_values.RB.toFixed(0)})</span>
-                          <span>WR #{row.pos_ranks.WR} ({row.pos_values.WR.toFixed(0)})</span>
-                          <span>TE #{row.pos_ranks.TE} ({row.pos_values.TE.toFixed(0)})</span>
+                        <div className="flex flex-wrap gap-2.5 mt-2 text-[10px] text-[#9CA3AF]">
+                          <span>QB #{row.pos_ranks.QB}</span>
+                          <span>RB #{row.pos_ranks.RB}</span>
+                          <span>WR #{row.pos_ranks.WR}</span>
+                          <span>TE #{row.pos_ranks.TE}</span>
+                          <span>• {row.avg_ppg.toFixed(1)} PPG</span>
                         </div>
                       </div>
                     );
@@ -731,164 +951,148 @@ export default function Dashboard() {
               </section>
             )}
 
-            {/* Interactive Trade Calculator */}
-            <section className="p-5 rounded-2xl bg-[#181B1F] border border-[#262B32] space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div>
-                  <h3 className="text-xs font-extrabold uppercase tracking-wider">
-                    Trade Calculator
-                  </h3>
-                  <p className="text-xs text-[#9CA3AF] mt-0.5">
-                    Select players you Give and Get to grade fairness and find equalizer players
-                  </p>
+            {/* Half-Width Split: Trade Calculator + Injury & Suspension Wire */}
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+              <section className="p-5 rounded-2xl bg-[#181B1F] border border-[#262B32] space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-xs font-extrabold uppercase tracking-wider">
+                      Trade Calculator
+                    </h3>
+                    <p className="text-xs text-[#9CA3AF] mt-0.5">
+                      Grade Give vs. Get packages and find equalizers
+                    </p>
+                  </div>
+                  <span className={`px-3 py-1 rounded-full text-xs font-extrabold ${calcSummary.badgeTone}`}>
+                    {calcSummary.verdict}
+                  </span>
                 </div>
 
-                <span className={`px-3 py-1 rounded-full text-xs font-extrabold ${calcSummary.badgeTone}`}>
-                  {calcSummary.verdict}
-                </span>
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {/* Give Side */}
-                <div className="p-4 rounded-xl bg-[#121417] border border-[#262B32] space-y-2.5">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-extrabold uppercase text-[#EF4444]">
-                      You Give ({givePlayersSelected.length})
-                    </span>
-                    <span className="text-xs font-bold text-[#9CA3AF]">
-                      FC: {calcSummary.giveFc.toLocaleString()} • {calcSummary.givePpg.toFixed(1)} PPG
-                    </span>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="p-3 rounded-xl bg-[#121417] border border-[#262B32] space-y-2">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-extrabold uppercase text-[#EF4444]">Give</span>
+                      <span className="text-[#9CA3AF]">{calcSummary.giveFc.toLocaleString()} FC</span>
+                    </div>
+                    <div className="flex flex-wrap gap-1 min-h-6">
+                      {givePlayersSelected.length === 0 ? (
+                        <span className="text-[11px] text-[#6B7280]">None selected</span>
+                      ) : (
+                        givePlayersSelected.map((p) => (
+                          <button
+                            key={p.espn_id}
+                            type="button"
+                            onClick={() => toggleGivePlayer(String(p.espn_id))}
+                            className="px-2 py-0.5 rounded-md bg-[#EF4444]/15 border border-[#EF4444]/40 text-[11px] font-bold text-[#FCA5A5] cursor-pointer"
+                          >
+                            {p.name} ×
+                          </button>
+                        ))
+                      )}
+                    </div>
                   </div>
-                  <div className="flex flex-wrap gap-1.5 min-h-7">
-                    {givePlayersSelected.length === 0 ? (
-                      <span className="text-xs text-[#6B7280]">Click a player below to add</span>
-                    ) : (
-                      givePlayersSelected.map((p) => (
+
+                  <div className="p-3 rounded-xl bg-[#121417] border border-[#262B32] space-y-2">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-extrabold uppercase text-[#60A5FA]">Get</span>
+                      <span className="text-[#9CA3AF]">{calcSummary.getFc.toLocaleString()} FC</span>
+                    </div>
+                    <div className="flex flex-wrap gap-1 min-h-6">
+                      {getPlayersSelected.length === 0 ? (
+                        <span className="text-[11px] text-[#6B7280]">None selected</span>
+                      ) : (
+                        getPlayersSelected.map((p) => (
+                          <button
+                            key={p.espn_id}
+                            type="button"
+                            onClick={() => toggleGetPlayer(String(p.espn_id))}
+                            className="px-2 py-0.5 rounded-md bg-[#2563EB]/20 border border-[#3B82F6]/40 text-[11px] font-bold text-[#93C5FD] cursor-pointer"
+                          >
+                            {p.name} ×
+                          </button>
+                        ))
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-3 gap-2 p-2.5 rounded-xl bg-[#121417] border border-[#262B32] text-center text-xs">
+                  <div>
+                    <p className="text-[10px] uppercase text-[#9CA3AF]">FC Diff</p>
+                    <p className="font-black text-[#60A5FA]">
+                      {calcSummary.fcDiff >= 0 ? "+" : ""}
+                      {calcSummary.fcDiff.toLocaleString()}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-[10px] uppercase text-[#9CA3AF]">Algo Diff</p>
+                    <p className="font-black text-[#60A5FA]">
+                      {calcSummary.algoDiff >= 0 ? "+" : ""}
+                      {calcSummary.algoDiff.toLocaleString()}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-[10px] uppercase text-[#9CA3AF]">PPG Diff</p>
+                    <p className="font-black">
+                      {calcSummary.ppgDiff >= 0 ? "+" : ""}
+                      {calcSummary.ppgDiff.toFixed(1)}
+                    </p>
+                  </div>
+                </div>
+
+                {calcSummary.equalizers.length > 0 && (
+                  <div className="space-y-1.5">
+                    <p className="text-[10px] font-bold uppercase text-[#9CA3AF]">
+                      Equalizer Options
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {calcSummary.equalizers.map((eq) => (
                         <button
-                          key={p.espn_id}
+                          key={eq.espn_id}
                           type="button"
-                          onClick={() => toggleGivePlayer(String(p.espn_id))}
-                          className="px-2.5 py-1 rounded-lg bg-[#EF4444]/15 border border-[#EF4444]/40 text-xs font-bold text-[#FCA5A5] hover:bg-[#EF4444]/25 cursor-pointer"
+                          onClick={() =>
+                            calcSummary.fcDiff > 0
+                              ? toggleGivePlayer(String(eq.espn_id))
+                              : toggleGetPlayer(String(eq.espn_id))
+                          }
+                          className="px-2.5 py-1 rounded-lg bg-[#121417] border border-[#262B32] hover:border-[#3B82F6] text-[11px] font-bold cursor-pointer"
                         >
-                          {p.name} ({p.position}) ×
+                          + {eq.name} ({Math.round(Number(eq.fc_value || 0)).toLocaleString()})
                         </button>
-                      ))
-                    )}
+                      ))}
+                    </div>
                   </div>
-                </div>
+                )}
 
-                {/* Get Side */}
-                <div className="p-4 rounded-xl bg-[#121417] border border-[#262B32] space-y-2.5">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-extrabold uppercase text-[#60A5FA]">
-                      You Get ({getPlayersSelected.length})
-                    </span>
-                    <span className="text-xs font-bold text-[#9CA3AF]">
-                      FC: {calcSummary.getFc.toLocaleString()} • {calcSummary.getPpg.toFixed(1)} PPG
-                    </span>
-                  </div>
-                  <div className="flex flex-wrap gap-1.5 min-h-7">
-                    {getPlayersSelected.length === 0 ? (
-                      <span className="text-xs text-[#6B7280]">Click a player below to add</span>
-                    ) : (
-                      getPlayersSelected.map((p) => (
-                        <button
-                          key={p.espn_id}
-                          type="button"
-                          onClick={() => toggleGetPlayer(String(p.espn_id))}
-                          className="px-2.5 py-1 rounded-lg bg-[#2563EB]/20 border border-[#3B82F6]/40 text-xs font-bold text-[#93C5FD] hover:bg-[#2563EB]/30 cursor-pointer"
-                        >
-                          {p.name} ({p.position}) ×
-                        </button>
-                      ))
-                    )}
-                  </div>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-3 gap-3 p-3 rounded-xl bg-[#121417] border border-[#262B32] text-center">
-                <div>
-                  <p className="text-[11px] font-bold uppercase text-[#9CA3AF]">FC Value Diff</p>
-                  <p className="text-sm sm:text-base font-black mt-0.5 text-[#60A5FA]">
-                    {calcSummary.fcDiff >= 0 ? "+" : ""}
-                    {calcSummary.fcDiff.toLocaleString()}
-                  </p>
-                </div>
-                <div>
-                  <p className="text-[11px] font-bold uppercase text-[#9CA3AF]">RosterLab Algo Diff</p>
-                  <p className="text-sm sm:text-base font-black mt-0.5 text-[#60A5FA]">
-                    {calcSummary.algoDiff >= 0 ? "+" : ""}
-                    {calcSummary.algoDiff.toLocaleString()}
-                  </p>
-                </div>
-                <div>
-                  <p className="text-[11px] font-bold uppercase text-[#9CA3AF]">Actual PPG Diff</p>
-                  <p className="text-sm sm:text-base font-black mt-0.5">
-                    {calcSummary.ppgDiff >= 0 ? "+" : ""}
-                    {calcSummary.ppgDiff.toFixed(1)}
-                  </p>
-                </div>
-              </div>
-
-              {calcSummary.equalizers.length > 0 && (
-                <div className="p-3 rounded-xl bg-[#121417] border border-[#262B32] space-y-2">
-                  <p className="text-[11px] font-bold uppercase text-[#9CA3AF]">
-                    Players Near Value Gap ({Math.abs(calcSummary.fcDiff).toLocaleString()} FC) to Equalize
-                  </p>
-                  <div className="flex flex-wrap gap-2">
-                    {calcSummary.equalizers.map((eq) => (
-                      <button
-                        key={eq.espn_id}
-                        type="button"
-                        onClick={() =>
-                          calcSummary.fcDiff > 0
-                            ? toggleGivePlayer(String(eq.espn_id))
-                            : toggleGetPlayer(String(eq.espn_id))
-                        }
-                        className="px-3 py-1.5 rounded-lg bg-[#181B1F] border border-[#262B32] hover:border-[#3B82F6] text-xs font-bold cursor-pointer"
-                      >
-                        + {eq.name} ({eq.position}) • {Math.round(Number(eq.fc_value || 0)).toLocaleString()}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {/* Quick Player Picker */}
-              <div className="space-y-2">
                 <input
                   type="text"
-                  placeholder="Search player name, position (QB/RB/WR/TE), or NFL team..."
+                  placeholder="Search player, position, or team..."
                   value={calcSearch}
                   onChange={(e) => setCalcSearch(e.target.value)}
-                  className="w-full rounded-xl px-3.5 py-2 text-xs sm:text-sm bg-[#121417] border border-[#262B32] text-[#F9FAFB] placeholder-[#6B7280] focus:border-[#3B82F6] focus:outline-none"
+                  className="w-full rounded-xl px-3 py-2 text-xs bg-[#121417] border border-[#262B32] text-[#F9FAFB] placeholder-[#6B7280] focus:border-[#3B82F6] focus:outline-none"
                 />
-                <div className="max-h-48 overflow-y-auto divide-y divide-[#262B32] rounded-xl border border-[#262B32] bg-[#121417]">
+                <div className="max-h-40 overflow-y-auto divide-y divide-[#262B32] rounded-xl border border-[#262B32] bg-[#121417]">
                   {filteredCatalog.map((p) => {
                     const pid = String(p.espn_id);
                     const inGive = giveIds.includes(pid);
                     const inGet = getIds.includes(pid);
-
                     return (
                       <div
                         key={pid}
-                        className="flex items-center justify-between gap-2 px-3.5 py-2 text-xs"
+                        className="flex items-center justify-between gap-2 px-3 py-1.5 text-xs"
                       >
-                        <div>
-                          <span className="font-bold">{p.name}</span>{" "}
+                        <span className="truncate">
+                          <strong>{p.name}</strong>{" "}
                           <span className="text-[#9CA3AF]">
-                            {p.position} • {p.team} • {Math.round(Number(p.fc_value || 0)).toLocaleString()} FC •{" "}
-                            {Number(p.actual_ppg || 0).toFixed(1)} PPG
+                            {p.position} • {Math.round(Number(p.fc_value || 0)).toLocaleString()}
                           </span>
-                        </div>
-                        <div className="flex items-center gap-1.5 shrink-0">
+                        </span>
+                        <div className="flex gap-1 shrink-0">
                           <button
                             type="button"
                             onClick={() => toggleGivePlayer(pid)}
-                            className={`px-2.5 py-1 rounded-md font-bold cursor-pointer ${
-                              inGive
-                                ? "bg-[#EF4444] text-white"
-                                : "bg-[#181B1F] text-[#9CA3AF] hover:text-[#F9FAFB]"
+                            className={`px-2 py-0.5 rounded font-bold text-[11px] cursor-pointer ${
+                              inGive ? "bg-[#EF4444] text-white" : "bg-[#181B1F] text-[#9CA3AF]"
                             }`}
                           >
                             Give
@@ -896,10 +1100,8 @@ export default function Dashboard() {
                           <button
                             type="button"
                             onClick={() => toggleGetPlayer(pid)}
-                            className={`px-2.5 py-1 rounded-md font-bold cursor-pointer ${
-                              inGet
-                                ? "bg-[#2563EB] text-white"
-                                : "bg-[#181B1F] text-[#9CA3AF] hover:text-[#F9FAFB]"
+                            className={`px-2 py-0.5 rounded font-bold text-[11px] cursor-pointer ${
+                              inGet ? "bg-[#2563EB] text-white" : "bg-[#181B1F] text-[#9CA3AF]"
                             }`}
                           >
                             Get
@@ -909,15 +1111,66 @@ export default function Dashboard() {
                     );
                   })}
                 </div>
-              </div>
-            </section>
+              </section>
+
+              {/* Injury & Suspension News Wire */}
+              <section className="p-5 rounded-2xl bg-[#181B1F] border border-[#262B32] space-y-3">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <h3 className="text-xs font-extrabold uppercase tracking-wider">
+                      Injury &amp; Suspension Wire
+                    </h3>
+                    <p className="text-xs text-[#9CA3AF] mt-0.5">
+                      Latest NFL injury designations and suspension updates
+                    </p>
+                  </div>
+                  <span className="text-[11px] font-bold text-[#60A5FA]">
+                    {(data.injury_news || []).length} Updates
+                  </span>
+                </div>
+
+                <div className="max-h-96 overflow-y-auto space-y-2.5 pr-1">
+                  {(data.injury_news || []).length === 0 ? (
+                    <p className="text-xs text-[#9CA3AF] py-4">
+                      No recent injury or suspension bulletins returned right now.
+                    </p>
+                  ) : (
+                    (data.injury_news || []).map((item) => (
+                      <div
+                        key={item.id}
+                        className="p-3 rounded-xl bg-[#121417] border border-[#262B32] space-y-1 text-xs"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span
+                            className={`px-2 py-0.5 rounded text-[10px] font-extrabold ${
+                              item.tag === "SUSPENSION"
+                                ? "bg-[#DC2626]/25 text-[#FCA5A5]"
+                                : "bg-[#2563EB]/20 text-[#60A5FA]"
+                            }`}
+                          >
+                            {item.tag}
+                          </span>
+                          <span className="text-[10px] text-[#9CA3AF]">{item.published}</span>
+                        </div>
+                        <p className="font-bold leading-snug">{item.headline}</p>
+                        {item.description && (
+                          <p className="text-[11px] text-[#9CA3AF] line-clamp-2">
+                            {item.description}
+                          </p>
+                        )}
+                      </div>
+                    ))
+                  )}
+                </div>
+              </section>
+            </div>
 
             {/* Active Team Roster Table */}
             {activeTeam && (
               <section className="rounded-2xl bg-[#181B1F] border border-[#262B32] overflow-hidden">
                 <div className="px-5 py-3.5 border-b border-[#262B32] flex items-center justify-between">
                   <h3 className="text-xs font-extrabold uppercase tracking-wider">
-                    {activeTeam.owner} — Roster &amp; Trade Values
+                    {activeTeam.owner} — Roster, Injury Status &amp; Trade Value
                   </h3>
                   <span className="text-[11px] font-semibold text-[#9CA3AF]">Actual PPG / FC Value</span>
                 </div>
@@ -928,6 +1181,7 @@ export default function Dashboard() {
                       <tr>
                         <th className="py-2.5 px-4">Player</th>
                         <th className="py-2.5 px-3">Pos</th>
+                        <th className="py-2.5 px-3">Status</th>
                         <th className="py-2.5 px-3 text-right">PPG</th>
                         <th className="py-2.5 px-3 text-right">FC Value</th>
                         <th className="py-2.5 px-3 text-right">Luck Δ</th>
@@ -942,6 +1196,22 @@ export default function Dashboard() {
                           </td>
                           <td className="py-3 px-3 text-xs font-semibold text-[#9CA3AF]">
                             {p.position}
+                          </td>
+                          <td className="py-3 px-3 text-xs">
+                            {p.injury_status ? (
+                              <span
+                                title={p.injury_headline || p.injury_status}
+                                className={`px-2 py-0.5 rounded font-bold text-[10px] ${
+                                  p.injury_status === "SUSP"
+                                    ? "bg-[#DC2626]/25 text-[#FCA5A5]"
+                                    : "bg-[#2563EB]/20 text-[#60A5FA]"
+                                }`}
+                              >
+                                {p.injury_status}
+                              </span>
+                            ) : (
+                              <span className="text-[#6B7280]">Healthy</span>
+                            )}
                           </td>
                           <td className="py-3 px-3 text-right font-bold">
                             {Number(p.actual_ppg).toFixed(1)}
@@ -965,7 +1235,7 @@ export default function Dashboard() {
               </section>
             )}
 
-            {/* Best Balanced Trades */}
+            {/* Realistic Trade Finder */}
             <section className="p-5 rounded-2xl bg-[#181B1F] border border-[#262B32] space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
@@ -1082,7 +1352,7 @@ export default function Dashboard() {
                 <div>
                   <h3 className="text-xs font-extrabold uppercase tracking-wider">Weekly Recap</h3>
                   <p className="text-xs text-[#9CA3AF] mt-0.5">
-                    Generate a shareable summary of the latest week&apos;s matchups and luck swings
+                    Generate a shareable summary of the latest week&apos;s standings and luck swings
                   </p>
                 </div>
                 <div className="flex items-center gap-2">
@@ -1124,7 +1394,8 @@ export default function Dashboard() {
             className="text-[#60A5FA] underline hover:text-[#93C5FD]"
           >
             FantasyCalc
-          </a>
+          </a>{" "}
+          • NFL stats &amp; injury feeds via ESPN &amp; nflverse
         </footer>
       </div>
     </div>

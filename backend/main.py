@@ -21,12 +21,21 @@ app.add_middleware(
 )
 
 FANTASYCALC_URL = "https://api.fantasycalc.com/values/current"
+ESPN_NFL_NEWS_URL = "https://site.api.espn.com/apis/site/v2/sports/football/nfl/news?limit=60"
 CACHE_TTL_SECONDS = 3 * 60 * 60  # Refresh at most once every 3 hours per FantasyCalc terms
+NEWS_TTL_SECONDS = 20 * 60
+
 _FC_CACHE: Dict[Tuple[bool, str, int, float], Tuple[float, Dict[str, Any]]] = {}
+_NEWS_CACHE: Tuple[float, List[Dict[str, Any]]] = (0.0, [])
 
 # Load & cache 2026 nflverse ID crosswalk + Expected Fantasy Points
 ID_MAP = nfl.load_ff_playerids().select(["espn_id", "gsis_id", "name", "position", "team"])
 OPP_DATA = nfl.load_ff_opportunity(seasons=[2026])
+
+try:
+    INJ_DF = nfl.load_injuries(seasons=[2026])
+except Exception:
+    INJ_DF = None
 
 PLAYER_EFFICIENCY = (
     OPP_DATA.group_by("player_id")
@@ -49,6 +58,23 @@ ENRICHED_PLAYERS = ID_MAP.join(
     PLAYER_EFFICIENCY, left_on="gsis_id", right_on="player_id", how="inner"
 )
 
+INJURY_STATUS_MAP: Dict[str, str] = {}
+if INJ_DF is not None and not INJ_DF.is_empty():
+    try:
+        cols = set(INJ_DF.columns)
+        name_col = "full_name" if "full_name" in cols else ("player_name" if "player_name" in cols else None)
+        status_col = "report_status" if "report_status" in cols else ("injury_status" if "injury_status" in cols else None)
+        if name_col and status_col:
+            for row in INJ_DF.tail(400).to_dicts():
+                pname = str(row.get(name_col) or "").strip()
+                pstat = str(row.get(status_col) or "").strip().upper()
+                if pname and pstat:
+                    norm_p = re.sub(r"[^a-z0-9 ]+", "", unicodedata.normalize("NFKD", pname).encode("ascii", "ignore").decode("ascii").lower()).strip()
+                    if norm_p:
+                        INJURY_STATUS_MAP[norm_p] = pstat
+    except Exception:
+        INJURY_STATUS_MAP = {}
+
 
 def _normalize_name(name: str) -> str:
     ascii_name = unicodedata.normalize("NFKD", name or "").encode("ascii", "ignore").decode("ascii")
@@ -60,6 +86,79 @@ def _normalize_name(name: str) -> str:
 @app.get("/health")
 def health_check() -> Dict[str, str]:
     return {"status": "ok"}
+
+
+async def _get_injury_and_suspension_news() -> List[Dict[str, Any]]:
+    global _NEWS_CACHE
+    now = time.time()
+    if _NEWS_CACHE[1] and (now - _NEWS_CACHE[0]) < NEWS_TTL_SECONDS:
+        return _NEWS_CACHE[1]
+
+    items: List[Dict[str, Any]] = []
+    try:
+        async with httpx.AsyncClient(timeout=12.0) as client:
+            resp = await client.get(ESPN_NFL_NEWS_URL, headers={"User-Agent": "Mozilla/5.0"})
+        if resp.status_code == 200:
+            payload = resp.json()
+            for art in payload.get("articles") or []:
+                headline = (art.get("headline") or "").strip()
+                desc = (art.get("description") or "").strip()
+                combined = f"{headline} {desc}".lower()
+
+                is_suspension = bool(re.search(r"\bsuspend\w*\b|\bviolation\b|\bped\b|\bdrug\b", combined))
+                is_injury = bool(
+                    re.search(
+                        r"\binjur\w*\b|\bout\b|\bdoubtful\b|\bquestionable\b|\bconcussion\b|\bhamstring\b|\bankle\b|\bknee\b|\bshoulder\b|\bacl\b|\bmcl\b|\bhip\b|\brib\b|\bhand\b|\bfinger\b|\bfoot\b|\bcalf\b|\bgroin\b|\bquad\b|\bir\b|\binjured reserve\b",
+                        combined,
+                    )
+                )
+
+                if not (is_suspension or is_injury):
+                    continue
+
+                tag = "SUSPENSION" if is_suspension else "INJURY"
+                link = ((art.get("links") or {}).get("web") or {}).get("href") or ""
+                published = str(art.get("published") or "")[:10]
+                items.append({
+                    "id": str(art.get("id") or len(items)),
+                    "tag": tag,
+                    "headline": headline,
+                    "description": desc,
+                    "published": published,
+                    "url": link,
+                })
+                if len(items) >= 24:
+                    break
+    except Exception:
+        if _NEWS_CACHE[1]:
+            return _NEWS_CACHE[1]
+
+    _NEWS_CACHE = (now, items)
+    return items
+
+
+def _attach_injury_status(player: Dict[str, Any], news_items: List[Dict[str, Any]]) -> Dict[str, Any]:
+    norm = _normalize_name(str(player.get("name", "")))
+    status = INJURY_STATUS_MAP.get(norm, "")
+    headline = ""
+
+    parts = norm.split()
+    last_name = parts[-1] if parts else ""
+    if len(last_name) >= 4:
+        for item in news_items:
+            text = f"{item.get('headline', '')} {item.get('description', '')}".lower()
+            if norm in text or last_name in text:
+                if item.get("tag") == "SUSPENSION":
+                    status = status or "SUSP"
+                elif not status:
+                    status = "NEWS"
+                headline = item.get("headline", "")
+                break
+
+    enriched = dict(player)
+    enriched["injury_status"] = status
+    enriched["injury_headline"] = headline
+    return enriched
 
 
 async def _get_fantasycalc_bundle(
@@ -152,10 +251,6 @@ def _attach_fc_value(player: Dict[str, Any], fc_lookup: Dict[str, Dict[str, Any]
 
 
 def _compute_rosterlab_composite(player: Dict[str, Any]) -> float:
-    """
-    RosterLab custom algorithm combining FantasyCalc market trade value (0-10000+ scale),
-    actual PPG output, and recent 30-day market momentum.
-    """
     fc_val = float(player.get("fc_value", 0.0))
     actual_ppg = float(player.get("actual_ppg", 0.0))
     trend_30 = float(player.get("trend_30d", 0.0))
@@ -163,10 +258,6 @@ def _compute_rosterlab_composite(player: Dict[str, Any]) -> float:
 
 
 def generate_fantasycalc_trades(teams: List[Dict[str, Any]], max_per_team: int = 6) -> List[Dict[str, Any]]:
-    """
-    Generates balanced 1-for-1, 2-for-1, and 1-for-2 trade suggestions using
-    FantasyCalc trade values + RosterLab composite valuation and actual PPG.
-    """
     suggestions: List[Dict[str, Any]] = []
     skill_positions = {"QB", "RB", "WR", "TE"}
 
@@ -200,7 +291,6 @@ def generate_fantasycalc_trades(teams: List[Dict[str, Any]], max_per_team: int =
                 reverse=True,
             )[:9]
 
-            # 1) Fair 1-for-1 swaps
             for give in a_pool:
                 g_val = float(give.get("fc_value", 0.0))
                 for get in b_pool:
@@ -239,7 +329,6 @@ def generate_fantasycalc_trades(teams: List[Dict[str, Any]], max_per_team: int =
                             "_score": (1.22 - ratio) * 1000 + max(diff, 0) * 0.25 + max(comp_diff, 0) * 0.1,
                         })
 
-            # 2) Fair 2-for-1 packages
             for g1, g2 in combinations(a_pool[:7], 2):
                 g_sum = float(g1.get("fc_value", 0.0)) + float(g2.get("fc_value", 0.0))
                 g_ppg = float(g1.get("actual_ppg", 0.0)) + float(g2.get("actual_ppg", 0.0))
@@ -275,7 +364,6 @@ def generate_fantasycalc_trades(teams: List[Dict[str, Any]], max_per_team: int =
                             "_score": 700 - abs(diff) * 0.4,
                         })
 
-            # 3) Fair 1-for-2 packages
             for give in a_pool[:6]:
                 g_val = float(give.get("fc_value", 0.0))
                 g_ppg = float(give.get("actual_ppg", 0.0))
@@ -357,6 +445,9 @@ def _build_power_rankings(teams: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
             "actual_record": t["actual_record"],
             "all_play_record": t["all_play_record"],
             "schedule_luck": t["schedule_luck"],
+            "points_for": t.get("points_for", 0.0),
+            "points_against": t.get("points_against", 0.0),
+            "playoff_odds": t.get("playoff_odds", 50),
             "total_value": total_value,
             "rosterlab_score": round(rosterlab_score, 1),
             "avg_ppg": round(total_ppg, 1),
@@ -364,7 +455,6 @@ def _build_power_rankings(teams: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
             "pos_ranks": {"QB": 1, "RB": 1, "WR": 1, "TE": 1},
         })
 
-    # Compute rank (1 = highest) for each position across the league
     for pos in ("QB", "RB", "WR", "TE"):
         ordered = sorted(raw_rows, key=lambda r: r["pos_values"][pos], reverse=True)
         for idx, row in enumerate(ordered, start=1):
@@ -375,6 +465,67 @@ def _build_power_rankings(teams: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         row["power_rank"] = rank_idx
 
     return raw_rows
+
+
+def _build_standings_and_bracket(teams: List[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    num_teams = max(len(teams), 2)
+    playoff_spots = 4 if num_teams <= 6 else (6 if num_teams <= 12 else 8)
+    max_pf = max((float(t.get("points_for", 0.0)) for t in teams), default=1.0) or 1.0
+
+    standings_draft: List[Dict[str, Any]] = []
+    for t in teams:
+        w = int(t.get("wins", 0))
+        l = int(t.get("losses", 0))
+        gp = max(w + l, 1)
+        win_pct = w / gp
+        ap_w = int(t.get("ap_wins", 0))
+        ap_l = int(t.get("ap_losses", 0))
+        ap_pct = ap_w / max(ap_w + ap_l, 1)
+        pf_ratio = float(t.get("points_for", 0.0)) / max_pf
+
+        # Blend actual wins, all-play win rate, and PF strength into an intuitive playoff odds %
+        raw_odds = (win_pct * 52.0) + (ap_pct * 28.0) + (pf_ratio * 22.0)
+        if playoff_spots >= num_teams:
+            raw_odds = max(raw_odds, 85.0)
+        odds = int(max(5, min(99, round(raw_odds))))
+
+        standings_draft.append({
+            "roster_id": t["roster_id"],
+            "owner": t["owner"],
+            "wins": w,
+            "losses": l,
+            "actual_record": t["actual_record"],
+            "all_play_record": t["all_play_record"],
+            "points_for": round(float(t.get("points_for", 0.0)), 1),
+            "points_against": round(float(t.get("points_against", 0.0)), 1),
+            "point_diff": round(float(t.get("points_for", 0.0)) - float(t.get("points_against", 0.0)), 1),
+            "schedule_luck": t["schedule_luck"],
+            "playoff_odds": odds,
+        })
+
+    standings_draft.sort(key=lambda s: (s["wins"], s["points_for"]), reverse=True)
+    for idx, row in enumerate(standings_draft, start=1):
+        row["seed"] = idx
+        row["clinched_spot"] = idx <= playoff_spots
+
+    seeds = standings_draft[:playoff_spots]
+    bracket: List[Dict[str, Any]] = []
+    left = 0
+    right = len(seeds) - 1
+    matchup_num = 1
+    while left < right:
+        high = seeds[left]
+        low = seeds[right]
+        bracket.append({
+            "matchup": f"Round 1 • Matchup {matchup_num}",
+            "higher_seed": {"seed": high["seed"], "owner": high["owner"], "record": high["actual_record"], "pf": high["points_for"]},
+            "lower_seed": {"seed": low["seed"], "owner": low["owner"], "record": low["actual_record"], "pf": low["points_for"]},
+        })
+        left += 1
+        right -= 1
+        matchup_num += 1
+
+    return standings_draft, bracket
 
 
 async def _fetch_espn_data(
@@ -442,23 +593,43 @@ async def _build_report_from_espn(
         is_dynasty=is_dynasty,
     )
     fc_lookup = fc_bundle["lookup"]
+    news_items = await _get_injury_and_suspension_news()
 
     scores_by_week: Dict[int, List[tuple[int, float]]] = {}
+    schedule_matchups: List[Dict[str, Any]] = []
+    team_name_by_id: Dict[int, str] = {}
+
+    for t in raw_teams:
+        tid = int(t["id"])
+        owner_id = (t.get("owners") or [None])[0]
+        team_name = (t.get("name") or f"{t.get('location', '')} {t.get('nickname', '')}").strip()
+        team_name_by_id[tid] = (
+            f"{team_name} ({members.get(owner_id, 'Owner')})"
+            if team_name
+            else members.get(owner_id, f"Team {tid}")
+        )
+
     for m in data.get("schedule", []):
         week = m.get("matchupPeriodId")
         home, away = m.get("home"), m.get("away")
-        if (
-            week is not None
-            and home
-            and away
-            and (float(home.get("totalPoints", 0) or 0) > 0 or float(away.get("totalPoints", 0) or 0) > 0)
-        ):
-            scores_by_week.setdefault(int(week), []).append(
-                (int(home["teamId"]), float(home.get("totalPoints", 0) or 0))
-            )
-            scores_by_week.setdefault(int(week), []).append(
-                (int(away["teamId"]), float(away.get("totalPoints", 0) or 0))
-            )
+        if home and away:
+            h_id = int(home["teamId"])
+            a_id = int(away["teamId"])
+            h_pts = round(float(home.get("totalPoints", 0) or 0), 1)
+            a_pts = round(float(away.get("totalPoints", 0) or 0), 1)
+            if week is not None and (h_pts > 0 or a_pts > 0):
+                scores_by_week.setdefault(int(week), []).append((h_id, h_pts))
+                scores_by_week.setdefault(int(week), []).append((a_id, a_pts))
+
+            schedule_matchups.append({
+                "week": int(week or 0),
+                "home_id": h_id,
+                "home_name": team_name_by_id.get(h_id, f"Team {h_id}"),
+                "home_pts": h_pts,
+                "away_id": a_id,
+                "away_name": team_name_by_id.get(a_id, f"Team {a_id}"),
+                "away_pts": a_pts,
+            })
 
     all_play: Dict[int, Dict[str, int]] = {
         int(t["id"]): {"wins": 0, "losses": 0} for t in raw_teams
@@ -473,13 +644,7 @@ async def _build_report_from_espn(
     teams: List[Dict[str, Any]] = []
     for t in raw_teams:
         tid = int(t["id"])
-        owner_id = (t.get("owners") or [None])[0]
-        team_name = (t.get("name") or f"{t.get('location', '')} {t.get('nickname', '')}").strip()
-        owner_label = (
-            f"{team_name} ({members.get(owner_id, 'Owner')})"
-            if team_name
-            else members.get(owner_id, f"Team {tid}")
-        )
+        owner_label = team_name_by_id.get(tid, f"Team {tid}")
 
         espn_player_ids = [
             str(entry["playerId"])
@@ -494,6 +659,8 @@ async def _build_report_from_espn(
         record = ((t.get("record") or {}).get("overall")) or {}
         actual_w = int(record.get("wins", 0) or 0)
         actual_l = int(record.get("losses", 0) or 0)
+        pf = round(float(record.get("pointsFor", 0.0) or 0.0), 1)
+        pa = round(float(record.get("pointsAgainst", 0.0) or 0.0), 1)
         ap_w = all_play[tid]["wins"]
         ap_l = all_play[tid]["losses"]
         expected_w = (
@@ -502,21 +669,32 @@ async def _build_report_from_espn(
             else 0.0
         )
 
-        players_list = [
-            _attach_fc_value({**p, "espn_id": str(p.get("espn_id", ""))}, fc_lookup)
-            for p in roster_df.to_dicts()
-        ]
-        for p in players_list:
-            p["rosterlab_score"] = _compute_rosterlab_composite(p)
+        players_list: List[Dict[str, Any]] = []
+        for p in roster_df.to_dicts():
+            enriched = _attach_fc_value({**p, "espn_id": str(p.get("espn_id", ""))}, fc_lookup)
+            enriched = _attach_injury_status(enriched, news_items)
+            enriched["rosterlab_score"] = _compute_rosterlab_composite(enriched)
+            players_list.append(enriched)
 
         teams.append({
             "roster_id": tid,
             "owner": owner_label,
+            "wins": actual_w,
+            "losses": actual_l,
+            "ap_wins": ap_w,
+            "ap_losses": ap_l,
+            "points_for": pf,
+            "points_against": pa,
             "actual_record": f"{actual_w}-{actual_l}",
             "all_play_record": f"{ap_w}-{ap_l}-0",
             "schedule_luck": round(actual_w - expected_w, 1),
             "players": players_list,
         })
+
+    standings, playoff_bracket = _build_standings_and_bracket(teams)
+    odds_by_id = {s["roster_id"]: s["playoff_odds"] for s in standings}
+    for t in teams:
+        t["playoff_odds"] = odds_by_id.get(t["roster_id"], 50)
 
     sorted_teams = sorted(teams, key=lambda x: x["schedule_luck"], reverse=True)
     trades = generate_fantasycalc_trades(sorted_teams, max_per_team=6)
@@ -524,14 +702,20 @@ async def _build_report_from_espn(
     status = data.get("status") or {}
     week = int(status.get("currentMatchupPeriod") or status.get("latestScoringPeriod") or 1)
 
+    schedule_matchups.sort(key=lambda m: (m["week"], m["home_id"]))
+
     return {
         "league_name": (data.get("settings") or {}).get("name") or f"ESPN League {league_id}",
         "week": week,
         "season": "2026",
         "is_dynasty": is_dynasty,
         "teams": sorted_teams,
+        "standings": standings,
+        "playoff_bracket": playoff_bracket,
+        "schedule": schedule_matchups,
         "power_rankings": power_rankings,
         "market_players": fc_bundle["market_players"],
+        "injury_news": news_items,
         "trades": trades,
     }
 
@@ -563,11 +747,11 @@ async def generate_espn_recap(
         "",
     ]
 
-    if report.get("power_rankings"):
-        top_pr = report["power_rankings"][0]
+    if report.get("standings"):
+        leader = report["standings"][0]
         lines.append(
-            f"#1 Power Ranked Roster: {top_pr['owner']} ({top_pr['total_value']:.0f} FC Value, "
-            f"{top_pr['avg_ppg']:.1f} combined PPG, {top_pr['actual_record']})."
+            f"#1 Seed: {leader['owner']} ({leader['actual_record']}, {leader['points_for']:.1f} PF, "
+            f"{leader['playoff_odds']}% playoff odds)."
         )
 
     if teams:
