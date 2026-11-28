@@ -21,9 +21,9 @@ app.add_middleware(
 )
 
 FANTASYCALC_URL = "https://api.fantasycalc.com/values/current"
-ESPN_NFL_NEWS_URL = "https://site.api.espn.com/apis/site/v2/sports/football/nfl/news?limit=60"
+ESPN_NFL_NEWS_URL = "https://site.api.espn.com/apis/site/v2/sports/football/nfl/news?limit=70"
 CACHE_TTL_SECONDS = 3 * 60 * 60  # Refresh at most once every 3 hours per FantasyCalc terms
-NEWS_TTL_SECONDS = 20 * 60
+NEWS_TTL_SECONDS = 15 * 60
 
 _FC_CACHE: Dict[Tuple[bool, str, int, float], Tuple[float, Dict[str, Any]]] = {}
 _NEWS_CACHE: Tuple[float, List[Dict[str, Any]]] = (0.0, [])
@@ -58,20 +58,29 @@ ENRICHED_PLAYERS = ID_MAP.join(
     PLAYER_EFFICIENCY, left_on="gsis_id", right_on="player_id", how="inner"
 )
 
-INJURY_STATUS_MAP: Dict[str, str] = {}
+INJURY_STATUS_MAP: Dict[str, Dict[str, str]] = {}
 if INJ_DF is not None and not INJ_DF.is_empty():
     try:
         cols = set(INJ_DF.columns)
         name_col = "full_name" if "full_name" in cols else ("player_name" if "player_name" in cols else None)
         status_col = "report_status" if "report_status" in cols else ("injury_status" if "injury_status" in cols else None)
+        detail_col = "injury" if "injury" in cols else ("designation" if "designation" in cols else None)
         if name_col and status_col:
-            for row in INJ_DF.tail(400).to_dicts():
+            for row in INJ_DF.tail(500).to_dicts():
                 pname = str(row.get(name_col) or "").strip()
                 pstat = str(row.get(status_col) or "").strip().upper()
+                pdetail = str(row.get(detail_col) or "").strip() if detail_col else ""
                 if pname and pstat:
-                    norm_p = re.sub(r"[^a-z0-9 ]+", "", unicodedata.normalize("NFKD", pname).encode("ascii", "ignore").decode("ascii").lower()).strip()
+                    norm_p = re.sub(
+                        r"[^a-z0-9 ]+",
+                        "",
+                        unicodedata.normalize("NFKD", pname).encode("ascii", "ignore").decode("ascii").lower(),
+                    ).strip()
                     if norm_p:
-                        INJURY_STATUS_MAP[norm_p] = pstat
+                        INJURY_STATUS_MAP[norm_p] = {
+                            "status": pstat,
+                            "detail": pdetail,
+                        }
     except Exception:
         INJURY_STATUS_MAP = {}
 
@@ -105,7 +114,9 @@ async def _get_injury_and_suspension_news() -> List[Dict[str, Any]]:
                 desc = (art.get("description") or "").strip()
                 combined = f"{headline} {desc}".lower()
 
-                is_suspension = bool(re.search(r"\bsuspend\w*\b|\bviolation\b|\bped\b|\bdrug\b", combined))
+                is_suspension = bool(
+                    re.search(r"\bsuspend\w*\b|\bsuspension\b|\bviolation\b|\bped\b|\bdrug\b", combined)
+                )
                 is_injury = bool(
                     re.search(
                         r"\binjur\w*\b|\bout\b|\bdoubtful\b|\bquestionable\b|\bconcussion\b|\bhamstring\b|\bankle\b|\bknee\b|\bshoulder\b|\bacl\b|\bmcl\b|\bhip\b|\brib\b|\bhand\b|\bfinger\b|\bfoot\b|\bcalf\b|\bgroin\b|\bquad\b|\bir\b|\binjured reserve\b",
@@ -127,7 +138,7 @@ async def _get_injury_and_suspension_news() -> List[Dict[str, Any]]:
                     "published": published,
                     "url": link,
                 })
-                if len(items) >= 24:
+                if len(items) >= 30:
                     break
     except Exception:
         if _NEWS_CACHE[1]:
@@ -137,10 +148,34 @@ async def _get_injury_and_suspension_news() -> List[Dict[str, Any]]:
     return items
 
 
+def _format_status_label(raw_code: str, has_news: bool) -> str:
+    code = (raw_code or "").upper()
+    if code in {"SUSP", "SUSPENDED"}:
+        return "Suspended"
+    if code in {"IR", "INJURED RESERVE"}:
+        return "IR"
+    if code in {"OUT", "O"}:
+        return "Out"
+    if code in {"DOUBTFUL", "D"}:
+        return "Doubtful"
+    if code in {"QUESTIONABLE", "Q"}:
+        return "Questionable"
+    if code:
+        return code.title()
+    if has_news:
+        return "Latest Update"
+    return "Healthy"
+
+
 def _attach_injury_status(player: Dict[str, Any], news_items: List[Dict[str, Any]]) -> Dict[str, Any]:
     norm = _normalize_name(str(player.get("name", "")))
-    status = INJURY_STATUS_MAP.get(norm, "")
+    inj_meta = INJURY_STATUS_MAP.get(norm) or {}
+    raw_status = inj_meta.get("status", "")
+    detail = inj_meta.get("detail", "")
     headline = ""
+    description = ""
+    published = ""
+    url = ""
 
     parts = norm.split()
     last_name = parts[-1] if parts else ""
@@ -149,15 +184,27 @@ def _attach_injury_status(player: Dict[str, Any], news_items: List[Dict[str, Any
             text = f"{item.get('headline', '')} {item.get('description', '')}".lower()
             if norm in text or last_name in text:
                 if item.get("tag") == "SUSPENSION":
-                    status = status or "SUSP"
-                elif not status:
-                    status = "NEWS"
+                    raw_status = raw_status or "SUSP"
                 headline = item.get("headline", "")
+                description = item.get("description", "")
+                published = item.get("published", "")
+                url = item.get("url", "")
                 break
 
+    status_label = _format_status_label(raw_status, bool(headline))
+    if not headline and detail:
+        headline = f"{player.get('name', 'Player')} listed as {status_label} ({detail})."
+    elif not headline and status_label != "Healthy":
+        headline = f"{player.get('name', 'Player')} currently carries a {status_label} designation."
+    elif not headline:
+        headline = f"No active injury or suspension flags for {player.get('name', 'Player')}."
+
     enriched = dict(player)
-    enriched["injury_status"] = status
+    enriched["injury_status"] = status_label
     enriched["injury_headline"] = headline
+    enriched["injury_description"] = description
+    enriched["injury_published"] = published
+    enriched["injury_url"] = url
     return enriched
 
 
@@ -483,7 +530,6 @@ def _build_standings_and_bracket(teams: List[Dict[str, Any]]) -> Tuple[List[Dict
         ap_pct = ap_w / max(ap_w + ap_l, 1)
         pf_ratio = float(t.get("points_for", 0.0)) / max_pf
 
-        # Blend actual wins, all-play win rate, and PF strength into an intuitive playoff odds %
         raw_odds = (win_pct * 52.0) + (ap_pct * 28.0) + (pf_ratio * 22.0)
         if playoff_spots >= num_teams:
             raw_odds = max(raw_odds, 85.0)
@@ -518,8 +564,18 @@ def _build_standings_and_bracket(teams: List[Dict[str, Any]]) -> Tuple[List[Dict
         low = seeds[right]
         bracket.append({
             "matchup": f"Round 1 • Matchup {matchup_num}",
-            "higher_seed": {"seed": high["seed"], "owner": high["owner"], "record": high["actual_record"], "pf": high["points_for"]},
-            "lower_seed": {"seed": low["seed"], "owner": low["owner"], "record": low["actual_record"], "pf": low["points_for"]},
+            "higher_seed": {
+                "seed": high["seed"],
+                "owner": high["owner"],
+                "record": high["actual_record"],
+                "pf": high["points_for"],
+            },
+            "lower_seed": {
+                "seed": low["seed"],
+                "owner": low["owner"],
+                "record": low["actual_record"],
+                "pf": low["points_for"],
+            },
         })
         left += 1
         right -= 1
