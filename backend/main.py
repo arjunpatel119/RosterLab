@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 from itertools import combinations
 import re
 import time
@@ -95,6 +96,29 @@ def _normalize_name(name: str) -> str:
 @app.get("/health")
 def health_check() -> Dict[str, str]:
     return {"status": "ok"}
+
+
+def _parse_trade_deadline(settings: Dict[str, Any]) -> Dict[str, Any]:
+    trade_settings = settings.get("tradeSettings") or {}
+    raw_deadline = trade_settings.get("deadlineDate")
+    now_ms = int(time.time() * 1000)
+
+    if raw_deadline and int(raw_deadline) > 0:
+        deadline_ms = int(raw_deadline)
+        dt = datetime.fromtimestamp(deadline_ms / 1000.0, tz=timezone.utc)
+        return {
+            "has_deadline": True,
+            "deadline_ms": deadline_ms,
+            "deadline_date": dt.strftime("%b %d, %Y"),
+            "is_passed": now_ms >= deadline_ms,
+        }
+
+    return {
+        "has_deadline": False,
+        "deadline_ms": None,
+        "deadline_date": "No Deadline",
+        "is_passed": False,
+    }
 
 
 async def _get_injury_and_suspension_news() -> List[Dict[str, Any]]:
@@ -514,9 +538,17 @@ def _build_power_rankings(teams: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return raw_rows
 
 
-def _build_standings_and_bracket(teams: List[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+def _build_standings_and_bracket(
+    teams: List[Dict[str, Any]],
+    playoff_team_count: Optional[int],
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], Optional[int]]:
     num_teams = max(len(teams), 2)
-    playoff_spots = 4 if num_teams <= 6 else (6 if num_teams <= 12 else 8)
+    valid_spots = (
+        playoff_team_count
+        if playoff_team_count in {4, 6, 8} and playoff_team_count <= num_teams
+        else None
+    )
+    odds_spots = valid_spots or (4 if num_teams <= 6 else (6 if num_teams <= 12 else 8))
     max_pf = max((float(t.get("points_for", 0.0)) for t in teams), default=1.0) or 1.0
 
     standings_draft: List[Dict[str, Any]] = []
@@ -531,7 +563,7 @@ def _build_standings_and_bracket(teams: List[Dict[str, Any]]) -> Tuple[List[Dict
         pf_ratio = float(t.get("points_for", 0.0)) / max_pf
 
         raw_odds = (win_pct * 52.0) + (ap_pct * 28.0) + (pf_ratio * 22.0)
-        if playoff_spots >= num_teams:
+        if odds_spots >= num_teams:
             raw_odds = max(raw_odds, 85.0)
         odds = int(max(5, min(99, round(raw_odds))))
 
@@ -552,36 +584,66 @@ def _build_standings_and_bracket(teams: List[Dict[str, Any]]) -> Tuple[List[Dict
     standings_draft.sort(key=lambda s: (s["wins"], s["points_for"]), reverse=True)
     for idx, row in enumerate(standings_draft, start=1):
         row["seed"] = idx
-        row["clinched_spot"] = idx <= playoff_spots
+        row["clinched_spot"] = idx <= odds_spots
 
-    seeds = standings_draft[:playoff_spots]
+    # Only build a bracket if playoffTeamCount is explicitly configured for the league
     bracket: List[Dict[str, Any]] = []
-    left = 0
-    right = len(seeds) - 1
-    matchup_num = 1
-    while left < right:
-        high = seeds[left]
-        low = seeds[right]
-        bracket.append({
-            "matchup": f"Round 1 • Matchup {matchup_num}",
-            "higher_seed": {
-                "seed": high["seed"],
-                "owner": high["owner"],
-                "record": high["actual_record"],
-                "pf": high["points_for"],
+    if valid_spots == 6 and len(standings_draft) >= 6:
+        s1, s2, s3, s4, s5, s6 = standings_draft[:6]
+        bracket = [
+            {
+                "matchup": "Round 1 • Bye",
+                "bye_seed": {"seed": s1["seed"], "owner": s1["owner"], "record": s1["actual_record"], "pf": s1["points_for"]},
+                "higher_seed": None,
+                "lower_seed": None,
             },
-            "lower_seed": {
-                "seed": low["seed"],
-                "owner": low["owner"],
-                "record": low["actual_record"],
-                "pf": low["points_for"],
+            {
+                "matchup": "Round 1 • Matchup A",
+                "bye_seed": None,
+                "higher_seed": {"seed": s4["seed"], "owner": s4["owner"], "record": s4["actual_record"], "pf": s4["points_for"]},
+                "lower_seed": {"seed": s5["seed"], "owner": s5["owner"], "record": s5["actual_record"], "pf": s5["points_for"]},
             },
-        })
-        left += 1
-        right -= 1
-        matchup_num += 1
+            {
+                "matchup": "Round 1 • Matchup B",
+                "bye_seed": None,
+                "higher_seed": {"seed": s3["seed"], "owner": s3["owner"], "record": s3["actual_record"], "pf": s3["points_for"]},
+                "lower_seed": {"seed": s6["seed"], "owner": s6["owner"], "record": s6["actual_record"], "pf": s6["points_for"]},
+            },
+            {
+                "matchup": "Round 1 • Bye",
+                "bye_seed": {"seed": s2["seed"], "owner": s2["owner"], "record": s2["actual_record"], "pf": s2["points_for"]},
+                "higher_seed": None,
+                "lower_seed": None,
+            },
+        ]
+    elif valid_spots == 4 and len(standings_draft) >= 4:
+        s1, s2, s3, s4 = standings_draft[:4]
+        bracket = [
+            {
+                "matchup": "Semifinal 1",
+                "bye_seed": None,
+                "higher_seed": {"seed": s1["seed"], "owner": s1["owner"], "record": s1["actual_record"], "pf": s1["points_for"]},
+                "lower_seed": {"seed": s4["seed"], "owner": s4["owner"], "record": s4["actual_record"], "pf": s4["points_for"]},
+            },
+            {
+                "matchup": "Semifinal 2",
+                "bye_seed": None,
+                "higher_seed": {"seed": s2["seed"], "owner": s2["owner"], "record": s2["actual_record"], "pf": s2["points_for"]},
+                "lower_seed": {"seed": s3["seed"], "owner": s3["owner"], "record": s3["actual_record"], "pf": s3["points_for"]},
+            },
+        ]
+    elif valid_spots == 8 and len(standings_draft) >= 8:
+        seeds = standings_draft[:8]
+        for idx, (hi, lo) in enumerate([(0, 7), (3, 4), (1, 6), (2, 5)], start=1):
+            h, l_seed = seeds[hi], seeds[lo]
+            bracket.append({
+                "matchup": f"Quarterfinal {idx}",
+                "bye_seed": None,
+                "higher_seed": {"seed": h["seed"], "owner": h["owner"], "record": h["actual_record"], "pf": h["points_for"]},
+                "lower_seed": {"seed": l_seed["seed"], "owner": l_seed["owner"], "record": l_seed["actual_record"], "pf": l_seed["points_for"]},
+            })
 
-    return standings_draft, bracket
+    return standings_draft, bracket, valid_spots
 
 
 async def _fetch_espn_data(
@@ -634,13 +696,18 @@ async def _build_report_from_espn(
 ) -> Dict[str, Any]:
     members = {m["id"]: m.get("displayName", "Manager") for m in data.get("members", [])}
     raw_teams = data.get("teams", [])
+    settings = data.get("settings") or {}
 
-    scoring_items = ((data.get("settings") or {}).get("scoringSettings") or {}).get("scoringItems") or []
+    scoring_items = (settings.get("scoringSettings") or {}).get("scoringItems") or []
     ppr = 1.0
     for item in scoring_items:
         if item.get("statId") == 53:
             ppr = float(item.get("points", 1.0) or 1.0)
             break
+
+    sched_settings = settings.get("scheduleSettings") or {}
+    playoff_team_count = sched_settings.get("playoffTeamCount")
+    trade_deadline = _parse_trade_deadline(settings)
 
     fc_bundle = await _get_fantasycalc_bundle(
         num_teams=len(raw_teams) or 10,
@@ -747,7 +814,10 @@ async def _build_report_from_espn(
             "players": players_list,
         })
 
-    standings, playoff_bracket = _build_standings_and_bracket(teams)
+    standings, playoff_bracket, valid_playoff_spots = _build_standings_and_bracket(
+        teams,
+        int(playoff_team_count) if playoff_team_count is not None else None,
+    )
     odds_by_id = {s["roster_id"]: s["playoff_odds"] for s in standings}
     for t in teams:
         t["playoff_odds"] = odds_by_id.get(t["roster_id"], 50)
@@ -761,10 +831,12 @@ async def _build_report_from_espn(
     schedule_matchups.sort(key=lambda m: (m["week"], m["home_id"]))
 
     return {
-        "league_name": (data.get("settings") or {}).get("name") or f"ESPN League {league_id}",
+        "league_name": settings.get("name") or f"ESPN League {league_id}",
         "week": week,
         "season": "2026",
         "is_dynasty": is_dynasty,
+        "playoff_team_count": valid_playoff_spots,
+        "trade_deadline": trade_deadline,
         "teams": sorted_teams,
         "standings": standings,
         "playoff_bracket": playoff_bracket,
@@ -822,7 +894,8 @@ async def generate_espn_recap(
             f"All-Play {unlucky_team['all_play_record']}, Luck {unlucky_team['schedule_luck']:+.1f})."
         )
 
-    if report["trades"]:
+    td = report.get("trade_deadline") or {}
+    if report["trades"] and not td.get("is_passed"):
         top_trade = report["trades"][0]
         give_names = " + ".join(p["name"] for p in (top_trade.get("give_players") or [top_trade["give_player"]]))
         get_names = " + ".join(p["name"] for p in (top_trade.get("get_players") or [top_trade["get_player"]]))
