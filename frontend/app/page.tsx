@@ -20,12 +20,15 @@ interface Player {
 }
 
 interface TradeSuggestion {
+  trade_type?: "1-for-1" | "2-for-1" | "1-for-2" | string;
   team_a_id: number;
   team_a_owner: string;
   give_player: Player;
+  give_players?: Player[];
   team_b_id: number;
   team_b_owner: string;
   get_player: Player;
+  get_players?: Player[];
   box_score_diff: number;
   net_xfp_gain: number;
   same_position: boolean;
@@ -54,150 +57,18 @@ interface WeeklyRecap {
   recap_text: string;
 }
 
-const STARTER_REPORT: LeagueReport = {
-  league_name: "Sample Fantasy League",
-  week: 12,
-  season: "2026",
-  teams: [
-    {
-      roster_id: 1,
-      owner: "Jordan Taylor",
-      actual_record: "7-4",
-      all_play_record: "7-4-0",
-      schedule_luck: 0.4,
-      players: [
-        {
-          espn_id: "p-1",
-          name: "J. Allen",
-          position: "QB",
-          team: "BUF",
-          actual_pts: 248.6,
-          expected_pts: 239.2,
-          actual_ppg: 22.6,
-          expected_ppg: 21.7,
-          air_yards: 1840,
-          games: 11,
-          luck_delta: 9.4,
-          luck_delta_ppg: 0.9,
-        },
-        {
-          espn_id: "p-2",
-          name: "J. Gibbs",
-          position: "RB",
-          team: "DET",
-          actual_pts: 219.4,
-          expected_pts: 196.8,
-          actual_ppg: 19.9,
-          expected_ppg: 17.9,
-          air_yards: 410,
-          games: 11,
-          luck_delta: 22.6,
-          luck_delta_ppg: 2.0,
-        },
-        {
-          espn_id: "p-3",
-          name: "C. Olave",
-          position: "WR",
-          team: "NO",
-          actual_pts: 158.8,
-          expected_pts: 171.2,
-          actual_ppg: 14.4,
-          expected_ppg: 15.6,
-          air_yards: 1410,
-          games: 11,
-          luck_delta: -12.4,
-          luck_delta_ppg: -1.2,
-        },
-      ],
-    },
-    {
-      roster_id: 2,
-      owner: "Alex Morgan",
-      actual_record: "5-6",
-      all_play_record: "6-5-0",
-      schedule_luck: -0.7,
-      players: [
-        {
-          espn_id: "p-4",
-          name: "T. McMillan",
-          position: "WR",
-          team: "CAR",
-          actual_pts: 152.0,
-          expected_pts: 163.4,
-          actual_ppg: 13.8,
-          expected_ppg: 14.9,
-          air_yards: 1340,
-          games: 11,
-          luck_delta: -11.4,
-          luck_delta_ppg: -1.1,
-        },
-        {
-          espn_id: "p-5",
-          name: "T. Etienne",
-          position: "RB",
-          team: "JAX",
-          actual_pts: 147.6,
-          expected_pts: 155.4,
-          actual_ppg: 13.4,
-          expected_ppg: 14.1,
-          air_yards: 460,
-          games: 11,
-          luck_delta: -7.8,
-          luck_delta_ppg: -0.7,
-        },
-      ],
-    },
-  ],
-  trades: [
-    {
-      team_a_id: 1,
-      team_a_owner: "Jordan Taylor",
-      give_player: {
-        espn_id: "p-2",
-        name: "J. Gibbs",
-        position: "RB",
-        team: "DET",
-        actual_pts: 219.4,
-        expected_pts: 196.8,
-        actual_ppg: 19.9,
-        expected_ppg: 17.9,
-        air_yards: 410,
-        games: 11,
-        luck_delta: 22.6,
-        luck_delta_ppg: 2.0,
-      },
-      team_b_id: 2,
-      team_b_owner: "Alex Morgan",
-      get_player: {
-        espn_id: "p-4",
-        name: "T. McMillan",
-        position: "WR",
-        team: "CAR",
-        actual_pts: 152.0,
-        expected_pts: 163.4,
-        actual_ppg: 13.8,
-        expected_ppg: 14.9,
-        air_yards: 1340,
-        games: 11,
-        luck_delta: -11.4,
-        luck_delta_ppg: -1.1,
-      },
-      box_score_diff: 2.1,
-      net_xfp_gain: 2.4,
-      same_position: false,
-    },
-  ],
-};
+function formatPlayerList(players: Player[]): string {
+  return players.map((p) => `${p.name} (${p.position})`).join(" + ");
+}
 
 export default function Dashboard() {
-  const [darkMode, setDarkMode] = useState(false);
   const [leagueId, setLeagueId] = useState("");
   const [isPrivate, setIsPrivate] = useState(false);
   const [espnS2, setEspnS2] = useState("");
   const [swid, setSwid] = useState("");
-  const [data, setData] = useState<LeagueReport>(STARTER_REPORT);
-  const [selectedRosterId, setSelectedRosterId] = useState<number>(1);
-  const [tradeFilterTeamId, setTradeFilterTeamId] = useState<number | "ALL">("ALL");
+  const [data, setData] = useState<LeagueReport | null>(null);
+  const [selectedRosterId, setSelectedRosterId] = useState<number | null>(null);
+  const [tradeStyleFilter, setTradeStyleFilter] = useState<"ALL" | "1-for-1" | "PACKAGE">("ALL");
   const [copiedTradeKey, setCopiedTradeKey] = useState<string | null>(null);
   const [recap, setRecap] = useState<WeeklyRecap | null>(null);
   const [recapLoading, setRecapLoading] = useState(false);
@@ -240,9 +111,19 @@ export default function Dashboard() {
   }
 
   async function copyTradePitch(trade: TradeSuggestion, key: string) {
+    const giveList = trade.give_players?.length ? trade.give_players : [trade.give_player];
+    const getList = trade.get_players?.length ? trade.get_players : [trade.get_player];
+
+    const giveSummary = giveList
+      .map((p) => `${p.name} (${p.position}, ${p.actual_ppg} PPG / ${p.expected_ppg} xFP/G)`)
+      .join(" + ");
+    const getSummary = getList
+      .map((p) => `${p.name} (${p.position}, ${p.actual_ppg} PPG / ${p.expected_ppg} xFP/G)`)
+      .join(" + ");
+
     const pitch = [
-      `Trade pitch for ${trade.team_b_owner}: my ${trade.give_player.name} (${trade.give_player.position}, ${trade.give_player.actual_ppg} PPG / ${trade.give_player.expected_ppg} xFP/G) for your ${trade.get_player.name} (${trade.get_player.position}, ${trade.get_player.actual_ppg} PPG / ${trade.get_player.expected_ppg} xFP/G).`,
-      `Box-score PPG is nearly identical (${trade.give_player.actual_ppg} vs ${trade.get_player.actual_ppg}), while ${trade.get_player.name} has a +${trade.net_xfp_gain} xFP/G usage edge.`,
+      `Trade pitch for ${trade.team_b_owner}: my ${giveSummary} for your ${getSummary}.`,
+      `Net expected-points edge is ${trade.net_xfp_gain >= 0 ? "+" : ""}${trade.net_xfp_gain.toFixed(1)} xFP/G.`,
     ].join(" ");
 
     try {
@@ -308,9 +189,10 @@ export default function Dashboard() {
       }
       const json: LeagueReport = await res.json();
       setData(json);
-      setTradeFilterTeamId("ALL");
       if (json.teams.length > 0) {
         setSelectedRosterId(json.teams[0].roster_id);
+      } else {
+        setSelectedRosterId(null);
       }
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Failed to connect to backend");
@@ -319,349 +201,391 @@ export default function Dashboard() {
     }
   }
 
-  const activeTeam = useMemo(
-    () => data.teams.find((t) => t.roster_id === selectedRosterId) || data.teams[0],
-    [data.teams, selectedRosterId]
-  );
+  const activeTeam = useMemo(() => {
+    if (!data?.teams.length) return null;
+    return data.teams.find((t) => t.roster_id === selectedRosterId) || data.teams[0];
+  }, [data, selectedRosterId]);
 
-  const filteredTrades = useMemo(
-    () =>
-      data.trades.filter(
-        (t) => tradeFilterTeamId === "ALL" || t.team_a_id === tradeFilterTeamId
-      ),
-    [data.trades, tradeFilterTeamId]
-  );
+  const teamTrades = useMemo(() => {
+    if (!data) return [];
+    if (!activeTeam) return data.trades;
 
-  const shellBg = darkMode ? "bg-[#0B0D0E] text-[#F9FAFB]" : "bg-[#F3F4F6] text-[#111827]";
-  const cardCls = darkMode
-    ? "bg-[#181B1F] border-[#262B32]"
-    : "bg-[#FFFFFF] border-[#E5E7EB]";
-  const mutedCls = darkMode ? "text-[#9CA3AF]" : "text-[#6B7280]";
-  const dividerCls = darkMode ? "border-[#262B32]" : "border-[#E5E7EB]";
-  const inputCls = darkMode
-    ? "bg-[#121417] border-[#262B32] text-[#F9FAFB] placeholder-[#6B7280] focus:border-[#22C55E]"
-    : "bg-[#F9FAFB] border-[#E5E7EB] text-[#111827] placeholder-[#6B7280] focus:border-[#16A34A]";
+    const oriented: TradeSuggestion[] = [];
+    for (const t of data.trades) {
+      const giveList = t.give_players?.length ? t.give_players : [t.give_player];
+      const getList = t.get_players?.length ? t.get_players : [t.get_player];
+
+      if (t.team_a_id === activeTeam.roster_id) {
+        const kind =
+          t.trade_type ||
+          (giveList.length === 1 && getList.length === 1
+            ? "1-for-1"
+            : `${giveList.length}-for-${getList.length}`);
+        oriented.push({
+          ...t,
+          trade_type: kind,
+          give_players: giveList,
+          get_players: getList,
+        });
+      } else if (t.team_b_id === activeTeam.roster_id) {
+        const kind = `${getList.length}-for-${giveList.length}`;
+        oriented.push({
+          ...t,
+          trade_type: kind,
+          team_a_id: t.team_b_id,
+          team_a_owner: t.team_b_owner,
+          give_player: getList[0],
+          give_players: getList,
+          team_b_id: t.team_a_id,
+          team_b_owner: t.team_a_owner,
+          get_player: giveList[0],
+          get_players: giveList,
+        });
+      }
+    }
+
+    const pool = oriented.length > 0 ? oriented : data.trades;
+    return pool.filter((t) => {
+      const totalPlayers = (t.give_players?.length ?? 1) + (t.get_players?.length ?? 1);
+      if (tradeStyleFilter === "1-for-1") return totalPlayers === 2;
+      if (tradeStyleFilter === "PACKAGE") return totalPlayers > 2;
+      return true;
+    });
+  }, [data, activeTeam, tradeStyleFilter]);
 
   return (
-    <div className={`min-h-screen ${shellBg} p-4 sm:p-8 tabular-nums transition-colors duration-150`}>
+    <div className="min-h-screen bg-[#0B0D0E] text-[#F9FAFB] p-4 sm:p-8 tabular-nums">
       <div className="max-w-5xl mx-auto space-y-6">
-        {/* Top Header + Light/Dark Toggle */}
-        <header className={`flex flex-wrap items-center justify-between gap-4 pb-4 border-b ${dividerCls}`}>
+        <header className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-[#262B32]">
           <div>
-            <div className="flex items-center gap-2">
-              <span className="h-2.5 w-2.5 rounded-full bg-[#16A34A] dark:bg-[#22C55E]" />
-              <span className="text-xs font-bold uppercase tracking-wider text-[#16A34A] dark:text-[#22C55E]">
-                ESPN-Style Telemetry
-              </span>
-            </div>
-            <h1 className="text-2xl sm:text-3xl font-black tracking-tight mt-0.5">
-              Roster<span className="text-[#16A34A] dark:text-[#22C55E]">Lab</span>
+            <h1 className="text-2xl sm:text-3xl font-black tracking-tight">
+              Roster<span className="text-[#3B82F6]">Lab</span>
             </h1>
-            <p className={`text-xs sm:text-sm ${mutedCls}`}>
+            <p className="text-xs sm:text-sm text-[#9CA3AF]">
               Expected fantasy points, luck regression, trade finder, and weekly recaps
             </p>
           </div>
-
-          <button
-            type="button"
-            onClick={() => setDarkMode((prev) => !prev)}
-            className={`px-3.5 py-2 rounded-full text-xs font-bold border transition cursor-pointer ${cardCls}`}
-          >
-            {darkMode ? "Switch to Light Mode" : "Switch to Dark Mode"}
-          </button>
         </header>
 
-        {/* League Lookup Form */}
         <form
           onSubmit={(e) => {
             e.preventDefault();
             fetchLeague(leagueId);
           }}
-          className={`flex flex-col sm:flex-row gap-3 p-3.5 rounded-2xl border ${cardCls}`}
+          className="flex flex-col sm:flex-row gap-3 p-3.5 rounded-2xl bg-[#181B1F] border border-[#262B32]"
         >
           <input
             type="text"
             placeholder="Paste ESPN League ID or full ESPN URL..."
             value={leagueId}
             onChange={(e) => setLeagueId(e.target.value)}
-            className={`flex-1 rounded-xl px-4 py-2.5 text-sm border focus:outline-none ${inputCls}`}
+            className="flex-1 rounded-xl px-4 py-2.5 text-sm bg-[#121417] border border-[#262B32] text-[#F9FAFB] placeholder-[#6B7280] focus:border-[#3B82F6] focus:outline-none"
           />
           <button
             type="button"
             onClick={() => setIsPrivate((prev) => !prev)}
-            className={`px-3.5 py-2.5 rounded-xl border text-xs font-bold transition cursor-pointer ${cardCls} ${mutedCls}`}
+            className="px-3.5 py-2.5 rounded-xl bg-[#121417] border border-[#262B32] text-xs font-bold text-[#9CA3AF] hover:text-[#F9FAFB] transition cursor-pointer"
           >
             {isPrivate ? "Hide Cookies" : "Private League?"}
           </button>
           <button
             type="submit"
-            disabled={isRequestActive}
-            className="bg-[#16A34A] dark:bg-[#22C55E] hover:opacity-90 disabled:opacity-50 text-white dark:text-[#0B0D0E] font-bold px-6 py-2.5 rounded-xl text-sm transition cursor-pointer"
+            disabled={isRequestActive || !leagueId.trim()}
+            className="bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-50 text-white font-bold px-6 py-2.5 rounded-xl text-sm transition cursor-pointer"
           >
             {loading ? "Crunching..." : "Analyze"}
           </button>
         </form>
 
         {isPrivate && (
-          <div className={`grid grid-cols-1 sm:grid-cols-2 gap-3 p-3.5 rounded-2xl border ${cardCls}`}>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3.5 rounded-2xl bg-[#181B1F] border border-[#262B32]">
             <input
               type="text"
               placeholder="espn_s2 cookie..."
               value={espnS2}
               onChange={(e) => setEspnS2(e.target.value)}
-              className={`rounded-xl px-3.5 py-2 text-xs font-mono border focus:outline-none ${inputCls}`}
+              className="rounded-xl px-3.5 py-2 text-xs font-mono bg-[#121417] border border-[#262B32] text-[#F9FAFB] placeholder-[#6B7280] focus:border-[#3B82F6] focus:outline-none"
             />
             <input
               type="text"
               placeholder="SWID cookie { ... }..."
               value={swid}
               onChange={(e) => setSwid(e.target.value)}
-              className={`rounded-xl px-3.5 py-2 text-xs font-mono border focus:outline-none ${inputCls}`}
+              className="rounded-xl px-3.5 py-2 text-xs font-mono bg-[#121417] border border-[#262B32] text-[#F9FAFB] placeholder-[#6B7280] focus:border-[#3B82F6] focus:outline-none"
             />
           </div>
         )}
 
         {wakingUpRender && (
-          <div className="bg-amber-500/15 border border-amber-500/40 text-amber-600 dark:text-amber-300 px-4 py-3 rounded-xl text-xs sm:text-sm flex items-center gap-3">
-            <span className="h-2.5 w-2.5 rounded-full bg-amber-500 animate-pulse shrink-0" />
+          <div className="bg-amber-500/15 border border-amber-500/40 text-amber-300 px-4 py-3 rounded-xl text-xs sm:text-sm flex items-center gap-3">
+            <span className="h-2.5 w-2.5 rounded-full bg-amber-400 animate-pulse shrink-0" />
             <span>
-              Waking up the backend server (~30–60s on first load while nflverse stats initialize)...
+              Waking up the backend server (~30–60s on first load)...
             </span>
           </div>
         )}
 
         {error && (
-          <div className="bg-[#DC2626]/15 border border-[#DC2626]/40 text-[#DC2626] dark:text-[#EF4444] px-4 py-3 rounded-xl text-sm">
+          <div className="bg-[#DC2626]/15 border border-[#DC2626]/40 text-[#EF4444] px-4 py-3 rounded-xl text-sm">
             {error}
           </div>
         )}
 
-        {/* League Overview + Team Selector */}
-        <section className={`p-5 rounded-2xl border ${cardCls}`}>
-          <div className="flex flex-wrap items-center justify-between gap-4">
-            <div>
-              <span className={`text-[11px] font-bold uppercase tracking-wider ${mutedCls}`}>
-                League Overview
-              </span>
-              <h2 className="text-xl font-black mt-0.5">{data.league_name}</h2>
-              <p className={`text-xs mt-0.5 ${mutedCls}`}>
-                Season {data.season} • Week {data.week} • {data.teams.length} Teams
-              </p>
-            </div>
-
-            {data.teams.length > 0 && (
-              <div className="flex items-center gap-2">
-                <label htmlFor="team-select" className={`text-xs font-semibold ${mutedCls}`}>
-                  Team:
-                </label>
-                <select
-                  id="team-select"
-                  value={activeTeam?.roster_id ?? 1}
-                  onChange={(e) => setSelectedRosterId(Number(e.target.value))}
-                  className={`rounded-xl px-3 py-2 text-xs sm:text-sm font-bold border focus:outline-none ${inputCls}`}
-                >
-                  {data.teams.map((t) => (
-                    <option key={t.roster_id} value={t.roster_id}>
-                      {t.owner} ({t.actual_record})
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
-          </div>
-
-          {activeTeam && (
-            <div className="grid grid-cols-3 gap-3 mt-4 pt-4 border-t border-dashed border-inherit">
-              <div>
-                <p className={`text-[11px] font-bold uppercase ${mutedCls}`}>Actual Record</p>
-                <p className="text-lg font-black mt-0.5">{activeTeam.actual_record}</p>
-              </div>
-              <div>
-                <p className={`text-[11px] font-bold uppercase ${mutedCls}`}>All-Play</p>
-                <p className="text-lg font-black mt-0.5">{activeTeam.all_play_record}</p>
-              </div>
-              <div>
-                <p className={`text-[11px] font-bold uppercase ${mutedCls}`}>Schedule Luck</p>
-                <p
-                  className={`text-lg font-black mt-0.5 ${
-                    activeTeam.schedule_luck >= 0
-                      ? "text-[#16A34A] dark:text-[#22C55E]"
-                      : "text-[#DC2626] dark:text-[#EF4444]"
-                  }`}
-                >
-                  {activeTeam.schedule_luck >= 0 ? "+" : ""}
-                  {activeTeam.schedule_luck.toFixed(1)}
-                </p>
-              </div>
-            </div>
-          )}
-        </section>
-
-        {/* Roster xFP vs Actual Table */}
-        {activeTeam && (
-          <section className={`rounded-2xl border overflow-hidden ${cardCls}`}>
-            <div className={`px-5 py-3.5 border-b ${dividerCls} flex items-center justify-between`}>
-              <h3 className="text-xs font-extrabold uppercase tracking-wider">
-                {activeTeam.owner} — Expected vs. Actual
-              </h3>
-              <span className={`text-[11px] font-semibold ${mutedCls}`}>xFP / PPG</span>
-            </div>
-
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs sm:text-sm">
-                <thead className={`border-b text-[11px] uppercase ${dividerCls} ${mutedCls}`}>
-                  <tr>
-                    <th className="py-2.5 px-4">Player</th>
-                    <th className="py-2.5 px-3">Pos</th>
-                    <th className="py-2.5 px-3 text-right">Actual</th>
-                    <th className="py-2.5 px-3 text-right">xFP</th>
-                    <th className="py-2.5 px-3 text-right">Luck Δ</th>
-                  </tr>
-                </thead>
-                <tbody className={`divide-y ${dividerCls}`}>
-                  {activeTeam.players.map((p) => (
-                    <tr key={p.espn_id}>
-                      <td className="py-3 px-4 font-bold">
-                        {p.name}{" "}
-                        <span className={`text-xs font-normal ${mutedCls}`}>{p.team}</span>
-                      </td>
-                      <td className={`py-3 px-3 text-xs font-semibold ${mutedCls}`}>
-                        {p.position}
-                      </td>
-                      <td className="py-3 px-3 text-right font-bold">
-                        {p.actual_pts.toFixed(1)}
-                      </td>
-                      <td className={`py-3 px-3 text-right ${mutedCls}`}>
-                        {p.expected_pts.toFixed(1)}
-                      </td>
-                      <td
-                        className={`py-3 px-3 text-right font-extrabold ${
-                          p.luck_delta < 0
-                            ? "text-[#16A34A] dark:text-[#22C55E]"
-                            : "text-[#DC2626] dark:text-[#EF4444]"
-                        }`}
-                      >
-                        {p.luck_delta > 0 ? "+" : ""}
-                        {p.luck_delta.toFixed(1)}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </section>
-        )}
-
-        {/* Buy-Low / Sell-High Trade Finder */}
-        <section className={`p-5 rounded-2xl border space-y-4 ${cardCls}`}>
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h3 className="text-xs font-extrabold uppercase tracking-wider">
-                Buy-Low / Sell-High Trade Finder
-              </h3>
-              <p className={`text-xs mt-0.5 ${mutedCls}`}>
-                Players underperforming expected points with strong underlying usage
-              </p>
-            </div>
-
-            <select
-              aria-label="Filter Trades by Team"
-              value={tradeFilterTeamId}
-              onChange={(e) =>
-                setTradeFilterTeamId(
-                  e.target.value === "ALL" ? "ALL" : Number(e.target.value)
-                )
-              }
-              className={`rounded-xl px-3 py-1.5 text-xs font-bold border focus:outline-none ${inputCls}`}
-            >
-              <option value="ALL">All Teams</option>
-              {data.teams.map((t) => (
-                <option key={t.roster_id} value={t.roster_id}>
-                  {t.owner}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            {filteredTrades.map((trade, i) => {
-              const key = `${trade.give_player.espn_id}-${trade.get_player.espn_id}-${i}`;
-              return (
-                <div
-                  key={key}
-                  className={`p-4 rounded-xl border space-y-2.5 ${
-                    darkMode ? "bg-[#121417] border-[#262B32]" : "bg-[#F9FAFB] border-[#ECEEF2]"
-                  }`}
-                >
-                  <div className="flex items-center justify-between text-xs">
-                    <span className={`font-semibold ${mutedCls}`}>
-                      {trade.team_a_owner} ↔ {trade.team_b_owner}
-                    </span>
-                    <span className="font-extrabold text-[#16A34A] dark:text-[#22C55E]">
-                      +{trade.net_xfp_gain.toFixed(1)} xFP/G
-                    </span>
-                  </div>
-
-                  <p className="text-sm font-bold">
-                    Give <span className="text-[#DC2626] dark:text-[#EF4444]">{trade.give_player.name}</span>{" "}
-                    ({trade.give_player.position}) → Get{" "}
-                    <span className="text-[#16A34A] dark:text-[#22C55E]">{trade.get_player.name}</span>{" "}
-                    ({trade.get_player.position})
+        {data && (
+          <>
+            <section className="p-5 rounded-2xl bg-[#181B1F] border border-[#262B32]">
+              <div className="flex flex-wrap items-center justify-between gap-4">
+                <div>
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-[#60A5FA]">
+                    League Overview
+                  </span>
+                  <h2 className="text-xl font-black mt-0.5">{data.league_name}</h2>
+                  <p className="text-xs text-[#9CA3AF] mt-0.5">
+                    Season {data.season} • Week {data.week} • {data.teams.length} Teams
                   </p>
+                </div>
 
+                {data.teams.length > 0 && (
+                  <div className="flex items-center gap-2">
+                    <label htmlFor="master-team-select" className="text-xs font-semibold text-[#9CA3AF]">
+                      Team:
+                    </label>
+                    <select
+                      id="master-team-select"
+                      value={activeTeam?.roster_id ?? data.teams[0].roster_id}
+                      onChange={(e) => setSelectedRosterId(Number(e.target.value))}
+                      className="rounded-xl px-3.5 py-2 text-xs sm:text-sm font-bold bg-[#121417] border border-[#262B32] text-[#F9FAFB] focus:border-[#3B82F6] focus:outline-none cursor-pointer"
+                    >
+                      {data.teams.map((t) => (
+                        <option key={t.roster_id} value={t.roster_id}>
+                          {t.owner} ({t.actual_record})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+              </div>
+
+              {activeTeam && (
+                <div className="grid grid-cols-3 gap-3 mt-4 pt-4 border-t border-[#262B32]">
+                  <div>
+                    <p className="text-[11px] font-bold uppercase text-[#9CA3AF]">Actual Record</p>
+                    <p className="text-lg font-black mt-0.5">{activeTeam.actual_record}</p>
+                  </div>
+                  <div>
+                    <p className="text-[11px] font-bold uppercase text-[#9CA3AF]">All-Play</p>
+                    <p className="text-lg font-black mt-0.5">{activeTeam.all_play_record}</p>
+                  </div>
+                  <div>
+                    <p className="text-[11px] font-bold uppercase text-[#9CA3AF]">Schedule Luck</p>
+                    <p
+                      className={`text-lg font-black mt-0.5 ${
+                        activeTeam.schedule_luck < 0 ? "text-[#60A5FA]" : "text-[#EF4444]"
+                      }`}
+                    >
+                      {activeTeam.schedule_luck >= 0 ? "+" : ""}
+                      {activeTeam.schedule_luck.toFixed(1)}
+                    </p>
+                  </div>
+                </div>
+              )}
+            </section>
+
+            {activeTeam && (
+              <section className="rounded-2xl bg-[#181B1F] border border-[#262B32] overflow-hidden">
+                <div className="px-5 py-3.5 border-b border-[#262B32] flex items-center justify-between">
+                  <h3 className="text-xs font-extrabold uppercase tracking-wider">
+                    {activeTeam.owner} — Expected vs. Actual
+                  </h3>
+                  <span className="text-[11px] font-semibold text-[#9CA3AF]">xFP / PPG</span>
+                </div>
+
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs sm:text-sm">
+                    <thead className="border-b border-[#262B32] text-[11px] uppercase text-[#9CA3AF]">
+                      <tr>
+                        <th className="py-2.5 px-4">Player</th>
+                        <th className="py-2.5 px-3">Pos</th>
+                        <th className="py-2.5 px-3 text-right">Actual</th>
+                        <th className="py-2.5 px-3 text-right">xFP</th>
+                        <th className="py-2.5 px-3 text-right">Luck Δ</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#262B32]">
+                      {activeTeam.players.map((p) => (
+                        <tr key={p.espn_id}>
+                          <td className="py-3 px-4 font-bold">
+                            {p.name}{" "}
+                            <span className="text-xs font-normal text-[#9CA3AF]">{p.team}</span>
+                          </td>
+                          <td className="py-3 px-3 text-xs font-semibold text-[#9CA3AF]">
+                            {p.position}
+                          </td>
+                          <td className="py-3 px-3 text-right font-bold">
+                            {p.actual_pts.toFixed(1)}
+                          </td>
+                          <td className="py-3 px-3 text-right text-[#9CA3AF]">
+                            {p.expected_pts.toFixed(1)}
+                          </td>
+                          <td
+                            className={`py-3 px-3 text-right font-extrabold ${
+                              p.luck_delta < 0 ? "text-[#60A5FA]" : "text-[#EF4444]"
+                            }`}
+                          >
+                            {p.luck_delta > 0 ? "+" : ""}
+                            {p.luck_delta.toFixed(1)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+            )}
+
+            <section className="p-5 rounded-2xl bg-[#181B1F] border border-[#262B32] space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-xs font-extrabold uppercase tracking-wider">
+                    Best Trades {activeTeam ? `for ${activeTeam.owner}` : ""}
+                  </h3>
+                  <p className="text-xs text-[#9CA3AF] mt-0.5">
+                    Ranked 1-for-1 swaps and 2-for-1 / 1-for-2 packages based on xFP usage value
+                  </p>
+                </div>
+
+                <div className="inline-flex rounded-xl bg-[#121417] border border-[#262B32] p-1 text-xs font-bold">
+                  {(
+                    [
+                      { id: "ALL", label: "All Deals" },
+                      { id: "1-for-1", label: "1-for-1" },
+                      { id: "PACKAGE", label: "2-for-1 / 1-for-2" },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setTradeStyleFilter(opt.id)}
+                      className={`px-3 py-1 rounded-lg transition cursor-pointer ${
+                        tradeStyleFilter === opt.id
+                          ? "bg-[#2563EB] text-white"
+                          : "text-[#9CA3AF] hover:text-[#F9FAFB]"
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {teamTrades.length === 0 ? (
+                <p className="text-xs text-[#9CA3AF] py-3">
+                  No trades match that filter—switch to All Deals to see every package for this team.
+                </p>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  {teamTrades.map((trade, i) => {
+                    const giveList = trade.give_players?.length
+                      ? trade.give_players
+                      : [trade.give_player];
+                    const getList = trade.get_players?.length
+                      ? trade.get_players
+                      : [trade.get_player];
+                    const dealLabel =
+                      trade.trade_type || `${giveList.length}-for-${getList.length}`;
+                    const key = `${giveList.map((p) => p.espn_id).join("-")}_${getList
+                      .map((p) => p.espn_id)
+                      .join("-")}_${i}`;
+
+                    return (
+                      <div
+                        key={key}
+                        className="p-4 rounded-xl bg-[#121417] border border-[#262B32] flex flex-col justify-between gap-3"
+                      >
+                        <div className="space-y-2">
+                          <div className="flex items-center justify-between gap-2 text-xs">
+                            <div className="flex items-center gap-2">
+                              <span className="px-2 py-0.5 rounded-md bg-[#2563EB]/20 text-[#60A5FA] font-extrabold text-[11px]">
+                                {dealLabel}
+                              </span>
+                              <span className="font-semibold text-[#9CA3AF]">
+                                with {trade.team_b_owner}
+                              </span>
+                            </div>
+                            <span className="font-extrabold text-[#60A5FA]">
+                              {trade.net_xfp_gain >= 0 ? "+" : ""}
+                              {trade.net_xfp_gain.toFixed(1)} xFP/G
+                            </span>
+                          </div>
+
+                          <div className="text-xs sm:text-sm space-y-1">
+                            <p className="font-bold">
+                              <span className="text-[#EF4444]">Give:</span>{" "}
+                              {formatPlayerList(giveList)}
+                            </p>
+                            <p className="font-bold">
+                              <span className="text-[#60A5FA]">Get:</span>{" "}
+                              {formatPlayerList(getList)}
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center justify-between pt-1">
+                          <span className="text-[11px] text-[#9CA3AF]">
+                            PPG Δ {trade.box_score_diff.toFixed(1)}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => copyTradePitch(trade, key)}
+                            className="px-3.5 py-1.5 rounded-full text-xs font-bold bg-[#2563EB] hover:bg-[#1D4ED8] text-white transition cursor-pointer"
+                          >
+                            {copiedTradeKey === key ? "Copied Trade Pitch!" : "Copy Trade Pitch"}
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+
+            <section className="p-5 rounded-2xl bg-[#181B1F] border border-[#262B32] space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-xs font-extrabold uppercase tracking-wider">Weekly Recap</h3>
+                  <p className="text-xs text-[#9CA3AF] mt-0.5">
+                    Generate a shareable summary of the latest week&apos;s matchups and luck swings
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  {recap && (
+                    <button
+                      type="button"
+                      onClick={handleCopyRecap}
+                      className="px-3 py-1.5 rounded-full text-xs font-bold bg-[#121417] border border-[#262B32] hover:border-[#3B82F6] transition cursor-pointer"
+                    >
+                      {copiedRecap ? "Copied" : "Copy"}
+                    </button>
+                  )}
                   <button
                     type="button"
-                    onClick={() => copyTradePitch(trade, key)}
-                    className="px-3.5 py-1.5 rounded-full text-xs font-bold bg-[#2563EB] text-white hover:opacity-90 transition cursor-pointer"
+                    onClick={handleGenerateRecap}
+                    disabled={!leagueId.trim() || isRequestActive}
+                    className="px-4 py-1.5 rounded-full text-xs font-bold bg-[#2563EB] hover:bg-[#1D4ED8] text-white disabled:opacity-50 transition cursor-pointer"
                   >
-                    {copiedTradeKey === key ? "Copied Trade Pitch!" : "Copy Trade Pitch"}
+                    {recapLoading ? "Generating..." : "Generate Recap"}
                   </button>
                 </div>
-              );
-            })}
-          </div>
-        </section>
+              </div>
 
-        {/* Weekly Recap */}
-        <section className={`p-5 rounded-2xl border space-y-3 ${cardCls}`}>
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h3 className="text-xs font-extrabold uppercase tracking-wider">Weekly Recap</h3>
-              <p className={`text-xs mt-0.5 ${mutedCls}`}>
-                Generate a shareable summary of the latest week&apos;s matchups and luck swings
-              </p>
-            </div>
-            <div className="flex items-center gap-2">
               {recap && (
-                <button
-                  type="button"
-                  onClick={handleCopyRecap}
-                  className={`px-3 py-1.5 rounded-full text-xs font-bold border cursor-pointer ${cardCls}`}
-                >
-                  {copiedRecap ? "Copied" : "Copy"}
-                </button>
+                <div className="p-3.5 rounded-xl bg-[#121417] border border-[#262B32] text-xs sm:text-sm whitespace-pre-wrap leading-relaxed">
+                  {recap.recap_text}
+                </div>
               )}
-              <button
-                type="button"
-                onClick={handleGenerateRecap}
-                disabled={!leagueId.trim() || isRequestActive}
-                className="px-4 py-1.5 rounded-full text-xs font-bold bg-[#2563EB] text-white disabled:opacity-50 cursor-pointer"
-              >
-                {recapLoading ? "Generating..." : "Generate Recap"}
-              </button>
-            </div>
-          </div>
-
-          {recap && (
-            <div
-              className={`p-3.5 rounded-xl border text-xs sm:text-sm whitespace-pre-wrap leading-relaxed ${
-                darkMode ? "bg-[#121417] border-[#262B32]" : "bg-[#F9FAFB] border-[#ECEEF2]"
-              }`}
-            >
-              {recap.recap_text}
-            </div>
-          )}
-        </section>
+            </section>
+          </>
+        )}
       </div>
     </div>
   );
