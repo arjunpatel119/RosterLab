@@ -294,50 +294,87 @@ def _parse_league_report(payload: Dict[str, Any], league_id: int, season: int) -
     settings = payload.get("settings", {})
     league_name = settings.get("name") or f"ESPN League {league_id}"
     status = payload.get("status", {})
-    current_week = int(status.get("currentMatchupPeriod") or status.get("latestScoringPeriod") or 1)
+    current_week = int(
+        status.get("currentMatchupPeriod")
+        or status.get("latestScoringPeriod")
+        or 1
+    )
+
+    def _norm_id(val: Any) -> str:
+        return str(val or "").strip().strip("{}").lower()
 
     members_by_id: Dict[str, str] = {}
     for m in payload.get("members", []):
-        mid = m.get("id")
+        mid = _norm_id(m.get("id"))
         if mid:
-            first = m.get("firstName", "")
-            last = m.get("lastName", "")
-            full_name = f"{first} {last}".strip() or m.get("displayName") or f"Manager {mid[:6]}"
-            members_by_id[mid] = full_name
+            first = (m.get("firstName") or "").strip()
+            last = (m.get("lastName") or "").strip()
+            full_name = f"{first} {last}".strip() or (m.get("displayName") or "").strip()
+            if full_name:
+                members_by_id[mid] = full_name
 
     raw_teams = payload.get("teams", [])
     if not raw_teams:
         raise HTTPException(status_code=404, detail="No teams returned for this ESPN league.")
 
-    # Compute all-play wins across teams using points for
+    def _extract_team_points(rt: Dict[str, Any]) -> float:
+        overall = (rt.get("record") or {}).get("overall") or {}
+        for candidate in (
+            overall.get("pointsFor"),
+            rt.get("points"),
+            (rt.get("currentMatchupPeriodLiveScore") or {}).get("score"),
+        ):
+            if candidate is not None and float(candidate) > 0:
+                return float(candidate)
+
+        by_period = rt.get("pointsByScoringPeriod") or {}
+        if isinstance(by_period, dict) and by_period:
+            total = sum(float(v or 0.0) for v in by_period.values())
+            if total > 0:
+                return total
+
+        # Fallback: sum rostered players' actual points
+        roster_entries = (rt.get("roster") or {}).get("entries") or []
+        player_sum = 0.0
+        for entry in roster_entries:
+            p_info = ((entry.get("playerPoolEntry") or {}).get("player") or {})
+            for stat in p_info.get("stats") or []:
+                if stat.get("statSourceId") == 0 and stat.get("seasonId") == season:
+                    if stat.get("scoringPeriodId", 0) == 0:
+                        player_sum += float(stat.get("appliedTotal", 0.0) or 0.0)
+                        break
+        return player_sum
+
     team_pf: List[tuple[int, float]] = []
     for rt in raw_teams:
         tid = int(rt.get("id", 0))
-        pf = float(rt.get("points", rt.get("record", {}).get("overall", {}).get("pointsFor", 0.0)) or 0.0)
-        team_pf.append((tid, pf))
+        team_pf.append((tid, _extract_team_points(rt)))
 
     num_teams = max(len(raw_teams) - 1, 1)
     parsed_teams: List[Dict[str, Any]] = []
 
     for rt in raw_teams:
         tid = int(rt.get("id", 0))
-        team_nickname = rt.get("name") or rt.get("location") or f"Team {tid}"
-        primary_owner_id = (rt.get("owners") or [None])[0]
-        owner_label = (
-            members_by_id.get(primary_owner_id)
-            if primary_owner_id and members_by_id.get(primary_owner_id)
-            else team_nickname
-        )
-        if team_nickname and owner_label != team_nickname:
-            owner_display = f"{team_nickname} ({owner_label})"
-        else:
-            owner_display = owner_label
+        loc = (rt.get("location") or "").strip()
+        nick = (rt.get("nickname") or "").strip()
+        loc_nick = f"{loc} {nick}".strip()
+        raw_name = (rt.get("name") or "").strip()
+        team_nickname = raw_name or loc_nick or f"Team {tid}"
 
-        overall = rt.get("record", {}).get("overall", {})
+        owners = rt.get("owners") or []
+        primary_owner = _norm_id(rt.get("primaryOwner") or (owners[0] if owners else ""))
+        manager_name = members_by_id.get(primary_owner, "")
+
+        if manager_name and manager_name.lower() != team_nickname.lower():
+            owner_display = f"{team_nickname} ({manager_name})"
+        else:
+            owner_display = team_nickname
+
+        overall = (rt.get("record") or {}).get("overall") or {}
         wins = int(overall.get("wins", 0) or 0)
         losses = int(overall.get("losses", 0) or 0)
         ties = int(overall.get("ties", 0) or 0)
-        pf = float(overall.get("pointsFor", rt.get("points", 0.0)) or 0.0)
+        pf = _extract_team_points(rt)
         pa = float(overall.get("pointsAgainst", 0.0) or 0.0)
 
         all_play_wins = sum(1 for other_id, other_pf in team_pf if other_id != tid and pf > other_pf)
@@ -346,13 +383,13 @@ def _parse_league_report(payload: Dict[str, Any], league_id: int, season: int) -
         all_play_record = f"{all_play_wins}-{all_play_losses}-0"
 
         games_played = max(wins + losses + ties, 1)
-        schedule_luck = round((pa - pf) / (games_played * 18.0), 1)
+        schedule_luck = round((pa - pf) / (games_played * 18.0), 1) if pa > 0 else 0.0
 
-        roster_entries = rt.get("roster", {}).get("entries", [])
+        roster_entries = (rt.get("roster") or {}).get("entries") or []
         players: List[Dict[str, Any]] = []
         for entry in roster_entries:
-            pool_entry = entry.get("playerPoolEntry", {})
-            p_info = pool_entry.get("player", {})
+            pool_entry = entry.get("playerPoolEntry") or {}
+            p_info = pool_entry.get("player") or {}
             pid = str(entry.get("playerId") or p_info.get("id") or "")
             p_name = p_info.get("fullName") or f"Player {pid}"
             pos = ESPN_POS_MAP.get(int(p_info.get("defaultPositionId", 0) or 0), "FLEX")
@@ -360,7 +397,7 @@ def _parse_league_report(payload: Dict[str, Any], league_id: int, season: int) -
 
             actual_pts = 0.0
             active_weeks = 0
-            for stat in p_info.get("stats", []):
+            for stat in p_info.get("stats") or []:
                 if stat.get("statSourceId") == 0 and stat.get("seasonId") == season:
                     applied = float(stat.get("appliedTotal", 0.0) or 0.0)
                     if stat.get("scoringPeriodId", 0) == 0:
@@ -392,7 +429,6 @@ def _parse_league_report(payload: Dict[str, Any], league_id: int, season: int) -
         "teams": parsed_teams,
         "trades": trades,
     }
-
 
 @app.get("/api/espn/{league_id}")
 async def get_espn_league(
