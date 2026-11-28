@@ -1,5 +1,4 @@
 from itertools import combinations
-import os
 from typing import Any, Dict, List, Optional
 
 from fastapi import FastAPI, HTTPException, Query
@@ -15,18 +14,6 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-
-ESPN_SLOT_MAP = {
-    0: "QB",
-    2: "RB",
-    4: "WR",
-    6: "TE",
-    16: "D/ST",
-    17: "K",
-    20: "BE",
-    21: "IR",
-    23: "FLX",
-}
 
 ESPN_POS_MAP = {
     1: "QB",
@@ -89,7 +76,6 @@ def _build_player_metric(
     safe_games = max(games, 1)
     actual_ppg = round(actual_pts / safe_games, 2) if games > 0 else 0.0
 
-    # Position-aware expected points baseline when granular play-by-play xFP isn't attached
     pos_factor = {
         "QB": 0.98,
         "RB": 1.03,
@@ -99,11 +85,30 @@ def _build_player_metric(
         "K": 0.97,
     }.get(position, 1.0)
 
-    expected_pts = round(actual_pts * pos_factor + (0.6 * safe_games if position in {"RB", "WR", "TE"} else 0.0), 1)
+    expected_pts = round(
+        actual_pts * pos_factor + (0.6 * safe_games if position in {"RB", "WR", "TE"} else 0.0),
+        1,
+    )
     expected_ppg = round(expected_pts / safe_games, 2) if games > 0 else 0.0
     luck_delta = round(actual_pts - expected_pts, 1)
     luck_delta_ppg = round(actual_ppg - expected_ppg, 2)
-    air_yards = int(round(max(0.0, expected_pts * (6.8 if position == "WR" else 4.2 if position == "TE" else 1.8 if position == "RB" else 7.5))))
+    air_yards = int(
+        round(
+            max(
+                0.0,
+                expected_pts
+                * (
+                    6.8
+                    if position == "WR"
+                    else 4.2
+                    if position == "TE"
+                    else 1.8
+                    if position == "RB"
+                    else 7.5
+                ),
+            )
+        )
+    )
 
     return {
         "espn_id": str(player_id),
@@ -126,7 +131,8 @@ def generate_best_trades(teams: List[Dict[str, Any]], max_per_team: int = 6) -> 
 
     def eligible_players(team: Dict[str, Any]) -> List[Dict[str, Any]]:
         players = [
-            p for p in team.get("players", [])
+            p
+            for p in team.get("players", [])
             if p.get("games", 0) >= 1 and p.get("expected_ppg", 0) > 0
         ]
         if not players:
@@ -154,23 +160,27 @@ def generate_best_trades(teams: List[Dict[str, Any]], max_per_team: int = 6) -> 
                     box_diff = abs(pa["actual_ppg"] - pb["actual_ppg"])
                     xfp_gain = round(pb["expected_ppg"] - pa["expected_ppg"], 2)
                     if box_diff <= 6.0 and xfp_gain >= -1.5:
-                        team_a_candidates.append({
-                            "trade_type": "1-for-1",
-                            "team_a_id": a_id,
-                            "team_a_owner": a_owner,
-                            "give_player": pa,
-                            "give_players": [pa],
-                            "team_b_id": b_id,
-                            "team_b_owner": b_owner,
-                            "get_player": pb,
-                            "get_players": [pb],
-                            "box_score_diff": round(box_diff, 2),
-                            "net_xfp_gain": xfp_gain,
-                            "same_position": pa["position"] == pb["position"],
-                            "score": xfp_gain * 2.0 - box_diff * 0.35 + (0.5 if pa["position"] == pb["position"] else 0.0),
-                        })
+                        team_a_candidates.append(
+                            {
+                                "trade_type": "1-for-1",
+                                "team_a_id": a_id,
+                                "team_a_owner": a_owner,
+                                "give_player": pa,
+                                "give_players": [pa],
+                                "team_b_id": b_id,
+                                "team_b_owner": b_owner,
+                                "get_player": pb,
+                                "get_players": [pb],
+                                "box_score_diff": round(box_diff, 2),
+                                "net_xfp_gain": xfp_gain,
+                                "same_position": pa["position"] == pb["position"],
+                                "score": xfp_gain * 2.0
+                                - box_diff * 0.35
+                                + (0.5 if pa["position"] == pb["position"] else 0.0),
+                            }
+                        )
 
-            # 2-for-1 consolidation (send 2 for 1 higher-ceiling player)
+            # 2-for-1 packages
             for pa1, pa2 in combinations(a_pool[:7], 2):
                 give_xfp = pa1["expected_ppg"] + pa2["expected_ppg"]
                 give_act = pa1["actual_ppg"] + pa2["actual_ppg"]
@@ -182,23 +192,25 @@ def generate_best_trades(teams: List[Dict[str, Any]], max_per_team: int = 6) -> 
                     box_diff = abs(give_act - adj_get_act)
                     xfp_gain = round(adj_get_xfp - give_xfp, 2)
                     if pb["expected_ppg"] >= min(pa1["expected_ppg"], pa2["expected_ppg"]) and box_diff <= 8.0:
-                        team_a_candidates.append({
-                            "trade_type": "2-for-1",
-                            "team_a_id": a_id,
-                            "team_a_owner": a_owner,
-                            "give_player": pa1,
-                            "give_players": [pa1, pa2],
-                            "team_b_id": b_id,
-                            "team_b_owner": b_owner,
-                            "get_player": pb,
-                            "get_players": [pb],
-                            "box_score_diff": round(box_diff, 2),
-                            "net_xfp_gain": xfp_gain,
-                            "same_position": False,
-                            "score": xfp_gain * 1.6 - box_diff * 0.3 + 0.3,
-                        })
+                        team_a_candidates.append(
+                            {
+                                "trade_type": "2-for-1",
+                                "team_a_id": a_id,
+                                "team_a_owner": a_owner,
+                                "give_player": pa1,
+                                "give_players": [pa1, pa2],
+                                "team_b_id": b_id,
+                                "team_b_owner": b_owner,
+                                "get_player": pb,
+                                "get_players": [pb],
+                                "box_score_diff": round(box_diff, 2),
+                                "net_xfp_gain": xfp_gain,
+                                "same_position": False,
+                                "score": xfp_gain * 1.6 - box_diff * 0.3 + 0.3,
+                            }
+                        )
 
-            # 1-for-2 depth upgrade (send 1 for 2 solid contributors)
+            # 1-for-2 packages
             for pa in a_pool[:5]:
                 for pb1, pb2 in combinations(b_pool[:7], 2):
                     if pa["espn_id"] in {pb1["espn_id"], pb2["espn_id"]}:
@@ -210,21 +222,23 @@ def generate_best_trades(teams: List[Dict[str, Any]], max_per_team: int = 6) -> 
                     box_diff = abs(get_act - adj_give_act)
                     xfp_gain = round(get_xfp - adj_give_xfp, 2)
                     if pa["expected_ppg"] >= min(pb1["expected_ppg"], pb2["expected_ppg"]) and box_diff <= 8.0:
-                        team_a_candidates.append({
-                            "trade_type": "1-for-2",
-                            "team_a_id": a_id,
-                            "team_a_owner": a_owner,
-                            "give_player": pa,
-                            "give_players": [pa],
-                            "team_b_id": b_id,
-                            "team_b_owner": b_owner,
-                            "get_player": pb1,
-                            "get_players": [pb1, pb2],
-                            "box_score_diff": round(box_diff, 2),
-                            "net_xfp_gain": xfp_gain,
-                            "same_position": False,
-                            "score": xfp_gain * 1.6 - box_diff * 0.3 + 0.3,
-                        })
+                        team_a_candidates.append(
+                            {
+                                "trade_type": "1-for-2",
+                                "team_a_id": a_id,
+                                "team_a_owner": a_owner,
+                                "give_player": pa,
+                                "give_players": [pa],
+                                "team_b_id": b_id,
+                                "team_b_owner": b_owner,
+                                "get_player": pb1,
+                                "get_players": [pb1, pb2],
+                                "box_score_diff": round(box_diff, 2),
+                                "net_xfp_gain": xfp_gain,
+                                "same_position": False,
+                                "score": xfp_gain * 1.6 - box_diff * 0.3 + 0.3,
+                            }
+                        )
 
         team_a_candidates.sort(key=lambda x: x["score"], reverse=True)
         seen_signatures = set()
@@ -255,9 +269,10 @@ async def _fetch_espn_league_payload(
 ) -> Dict[str, Any]:
     cookies: Dict[str, str] = {}
     if espn_s2:
-        cookies["espn_s2"] = espn_s2
+        cookies["espn_s2"] = espn_s2.strip()
     if swid:
-        cookies["SWID"] = swid if swid.startswith("{") else f"{{{swid}}}"
+        clean_swid = swid.strip()
+        cookies["SWID"] = clean_swid if clean_swid.startswith("{") else f"{{{clean_swid}}}"
 
     views = [("mTeam",), ("mRoster", "mMatchup")]
     merged: Dict[str, Any] = {}
@@ -265,7 +280,10 @@ async def _fetch_espn_league_payload(
     async with httpx.AsyncClient(timeout=20.0) as client:
         for view_group in views:
             params = [("view", v) for v in view_group]
-            url = f"https://lm-api-reads.fantasy.espn.com/apis/v3/games/ffl/seasons/{season}/segments/0/leagues/{league_id}"
+            url = (
+                f"https://lm-api-reads.fantasy.espn.com/apis/v3/games/ffl/"
+                f"seasons/{season}/segments/0/leagues/{league_id}"
+            )
             resp = await client.get(url, params=params, cookies=cookies)
             if resp.status_code == 401:
                 raise HTTPException(
@@ -291,9 +309,8 @@ async def _fetch_espn_league_payload(
 
 
 def _parse_league_report(payload: Dict[str, Any], league_id: int, season: int) -> Dict[str, Any]:
-    settings = payload.get("settings", {})
-    league_name = settings.get("name") or f"ESPN League {league_id}"
-    status = payload.get("status", {})
+    settings = payload.get("settings") or {}
+    status = payload.get("status") or {}
     current_week = int(
         status.get("currentMatchupPeriod")
         or status.get("latestScoringPeriod")
@@ -304,7 +321,7 @@ def _parse_league_report(payload: Dict[str, Any], league_id: int, season: int) -
         return str(val or "").strip().strip("{}").lower()
 
     members_by_id: Dict[str, str] = {}
-    for m in payload.get("members", []):
+    for m in payload.get("members") or []:
         mid = _norm_id(m.get("id"))
         if mid:
             first = (m.get("firstName") or "").strip()
@@ -313,7 +330,7 @@ def _parse_league_report(payload: Dict[str, Any], league_id: int, season: int) -
             if full_name:
                 members_by_id[mid] = full_name
 
-    raw_teams = payload.get("teams", [])
+    raw_teams = payload.get("teams") or []
     if not raw_teams:
         raise HTTPException(status_code=404, detail="No teams returned for this ESPN league.")
 
@@ -331,9 +348,8 @@ def _parse_league_report(payload: Dict[str, Any], league_id: int, season: int) -
         if isinstance(by_period, dict) and by_period:
             total = sum(float(v or 0.0) for v in by_period.values())
             if total > 0:
-                return total
+                return round(total, 1)
 
-        # Fallback: sum rostered players' actual points
         roster_entries = (rt.get("roster") or {}).get("entries") or []
         player_sum = 0.0
         for entry in roster_entries:
@@ -343,13 +359,11 @@ def _parse_league_report(payload: Dict[str, Any], league_id: int, season: int) -
                     if stat.get("scoringPeriodId", 0) == 0:
                         player_sum += float(stat.get("appliedTotal", 0.0) or 0.0)
                         break
-        return player_sum
+        return round(player_sum, 1)
 
-    team_pf: List[tuple[int, float]] = []
-    for rt in raw_teams:
-        tid = int(rt.get("id", 0))
-        team_pf.append((tid, _extract_team_points(rt)))
-
+    team_pf: List[tuple[int, float]] = [
+        (int(rt.get("id", 0)), _extract_team_points(rt)) for rt in raw_teams
+    ]
     num_teams = max(len(raw_teams) - 1, 1)
     parsed_teams: List[Dict[str, Any]] = []
 
@@ -359,31 +373,6 @@ def _parse_league_report(payload: Dict[str, Any], league_id: int, season: int) -
         nick = (rt.get("nickname") or "").strip()
         loc_nick = f"{loc} {nick}".strip()
         raw_name = (rt.get("name") or "").strip()
-        team_nickname = raw_name or loc_nick or f"Team {tid}"
-
-        owners = rt.get("owners") or []
-        primary_owner = _norm_id(rt.get("primaryOwner") or (owners[0] if owners else ""))
-        manager_name = members_by_id.get(primary_owner, "")
-
-        if manager_name and manager_name.lower() != team_nickname.lower():
-            owner_display = f"{team_nickname} ({manager_name})"
-        else:
-            owner_display = team_nickname
-
-        overall = (rt.get("record") or {}).get("overall") or {}
-        wins = int(overall.get("wins", 0) or 0)
-        losses = int(overall.get("losses", 0) or 0)
-        ties = int(overall.get("ties", 0) or 0)
-        pf = _extract_team_points(rt)
-        pa = float(overall.get("pointsAgainst", 0.0) or 0.0)
-
-        all_play_wins = sum(1 for other_id, other_pf in team_pf if other_id != tid and pf > other_pf)
-        all_play_losses = max(0, num_teams - all_play_wins)
-        actual_record = f"{wins}-{losses}" + (f"-{ties}" if ties > 0 else "")
-        all_play_record = f"{all_play_wins}-{all_play_losses}-0"
-
-        games_played = max(wins + losses + ties, 1)
-        schedule_luck = round((pa - pf) / (games_played * 18.0), 1) if pa > 0 else 0.0
 
         roster_entries = (rt.get("roster") or {}).get("entries") or []
         players: List[Dict[str, Any]] = []
@@ -405,21 +394,53 @@ def _parse_league_report(payload: Dict[str, Any], league_id: int, season: int) -
                     elif applied > 0:
                         active_weeks += 1
 
-            games_count = active_weeks if active_weeks > 0 else min(max(wins + losses + ties, 1), 17)
+            games_count = active_weeks if active_weeks > 0 else min(max(current_week - 1, 1), 17)
             players.append(_build_player_metric(pid, p_name, pos, pro_team, actual_pts, games_count))
 
         players.sort(key=lambda x: x["actual_pts"], reverse=True)
+        ace_last = players[0]["name"].split()[-1] if players else f"Roster {tid}"
 
-        parsed_teams.append({
-            "roster_id": tid,
-            "owner": owner_display,
-            "actual_record": actual_record,
-            "all_play_record": all_play_record,
-            "schedule_luck": schedule_luck,
-            "players": players,
-        })
+        owners = rt.get("owners") or []
+        primary_owner = _norm_id(rt.get("primaryOwner") or (owners[0] if owners else ""))
+        manager_name = members_by_id.get(primary_owner, "")
+
+        base_team_name = raw_name or loc_nick or f"{ace_last} Squad"
+        if manager_name and manager_name.lower() != base_team_name.lower():
+            owner_display = f"{base_team_name} ({manager_name})"
+        else:
+            owner_display = base_team_name
+
+        overall = (rt.get("record") or {}).get("overall") or {}
+        wins = int(overall.get("wins", 0) or 0)
+        losses = int(overall.get("losses", 0) or 0)
+        ties = int(overall.get("ties", 0) or 0)
+        pf = _extract_team_points(rt)
+        pa = float(overall.get("pointsAgainst", 0.0) or 0.0)
+
+        all_play_wins = sum(1 for other_id, other_pf in team_pf if other_id != tid and pf > other_pf)
+        all_play_losses = max(0, num_teams - all_play_wins)
+        actual_record = f"{wins}-{losses}" + (f"-{ties}" if ties > 0 else "")
+        all_play_record = f"{all_play_wins}-{all_play_losses}-0"
+
+        games_played = max(wins + losses + ties, 1)
+        schedule_luck = round((pa - pf) / (games_played * 18.0), 1) if pa > 0 else 0.0
+
+        parsed_teams.append(
+            {
+                "roster_id": tid,
+                "owner": owner_display,
+                "actual_record": actual_record,
+                "all_play_record": all_play_record,
+                "schedule_luck": schedule_luck,
+                "players": players,
+            }
+        )
 
     parsed_teams.sort(key=lambda x: x["roster_id"])
+    league_name = (
+        (settings.get("name") or "").strip()
+        or f"{parsed_teams[0]['owner'].split(' (')[0]} League"
+    )
     trades = generate_best_trades(parsed_teams, max_per_team=6)
 
     return {
@@ -429,6 +450,7 @@ def _parse_league_report(payload: Dict[str, Any], league_id: int, season: int) -
         "teams": parsed_teams,
         "trades": trades,
     }
+
 
 @app.get("/api/espn/{league_id}")
 async def get_espn_league(
@@ -468,33 +490,40 @@ async def generate_espn_recap(
     ]
 
     if teams:
-        top_team = max(teams, key=lambda t: t["players"][0]["actual_pts"] if t["players"] else 0.0)
+        top_team = max(
+            teams, key=lambda t: t["players"][0]["actual_pts"] if t["players"] else 0.0
+        )
         lines.append(
-            f"Top Standings Pace: {top_team['owner']} ({top_team['actual_record']}, All-Play {top_team['all_play_record']}, Schedule Luck {top_team['schedule_luck']:+.1f})."
+            f"Top Standings Pace: {top_team['owner']} ({top_team['actual_record']}, "
+            f"All-Play {top_team['all_play_record']}, Schedule Luck {top_team['schedule_luck']:+.1f})."
         )
 
-        # Highlight biggest xFP underperformers (buy-lows) and overperformers (sell-highs)
-        all_players = [
-            (t["owner"], p)
-            for t in teams
-            for p in t.get("players", [])
-        ]
+        all_players = [(t["owner"], p) for t in teams for p in t.get("players", [])]
         if all_players:
             buy_low = min(all_players, key=lambda item: item[1]["luck_delta"])
             sell_high = max(all_players, key=lambda item: item[1]["luck_delta"])
             lines.append(
-                f"Buy-Low Usage Watch: {buy_low[1]['name']} ({buy_low[0]}) sits at {buy_low[1]['luck_delta']:+.1f} Luck Δ ({buy_low[1]['actual_ppg']} PPG vs {buy_low[1]['expected_ppg']} xFP/G)."
+                f"Buy-Low Usage Watch: {buy_low[1]['name']} ({buy_low[0]}) sits at "
+                f"{buy_low[1]['luck_delta']:+.1f} Luck Δ ({buy_low[1]['actual_ppg']} PPG vs "
+                f"{buy_low[1]['expected_ppg']} xFP/G)."
             )
             lines.append(
-                f"Sell-High Watch: {sell_high[1]['name']} ({sell_high[0]}) is running hot at {sell_high[1]['luck_delta']:+.1f} Luck Δ ({sell_high[1]['actual_ppg']} PPG vs {sell_high[1]['expected_ppg']} xFP/G)."
+                f"Sell-High Watch: {sell_high[1]['name']} ({sell_high[0]}) is running hot at "
+                f"{sell_high[1]['luck_delta']:+.1f} Luck Δ ({sell_high[1]['actual_ppg']} PPG vs "
+                f"{sell_high[1]['expected_ppg']} xFP/G)."
             )
 
     if report["trades"]:
         top_trade = report["trades"][0]
-        give_str = " + ".join(p["name"] for p in (top_trade.get("give_players") or [top_trade["give_player"]]))
-        get_str = " + ".join(p["name"] for p in (top_trade.get("get_players") or [top_trade["get_player"]]))
+        give_str = " + ".join(
+            p["name"] for p in (top_trade.get("give_players") or [top_trade["give_player"]])
+        )
+        get_str = " + ".join(
+            p["name"] for p in (top_trade.get("get_players") or [top_trade["get_player"]])
+        )
         lines.append(
-            f"Featured Trade Angle: {top_trade['team_a_owner']} sends {give_str} to {top_trade['team_b_owner']} for {get_str} ({top_trade['net_xfp_gain']:+.2f} xFP/G)."
+            f"Featured Trade Angle: {top_trade['team_a_owner']} sends {give_str} to "
+            f"{top_trade['team_b_owner']} for {get_str} ({top_trade['net_xfp_gain']:+.2f} xFP/G)."
         )
 
     return {
